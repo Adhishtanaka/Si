@@ -49,13 +49,17 @@ pub struct View {
     pub text: String,
     /// Shown while the pointer rests on the pill.
     pub tip: String,
+    /// Pictures of the window go to the language model.
+    pub camera: bool,
+    /// Private details were hidden.
+    pub lock: bool,
     /// Then the pill goes back to Ready or Off.
     pub lasts: Option<Duration>,
 }
 
 impl View {
     pub fn new(mood: Mood, text: impl Into<String>) -> Self {
-        Self { mood, text: text.into(), tip: String::new(), lasts: None }
+        Self { mood, text: text.into(), tip: String::new(), camera: false, lock: false, lasts: None }
     }
 }
 
@@ -320,6 +324,8 @@ struct Pill {
     glass: Retained<NSGlassEffectView>,
     content: Retained<NSView>,
     bars: Vec<Retained<NSView>>,
+    camera: Retained<NSImageView>,
+    lock: Retained<NSImageView>,
     label: Retained<NSTextField>,
     yes: Retained<NSButton>,
     no: Retained<NSButton>,
@@ -361,6 +367,19 @@ impl Pill {
                 bar
             })
             .collect();
+        let icon = |symbol: &str, name: &str, color: &NSColor| {
+            let name = NSString::from_str(name);
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), Some(&name));
+            let view = NSImageView::new(mtm);
+            view.setImage(image.as_deref());
+            view.setContentTintColor(Some(color));
+            view.setToolTip(Some(&name));
+            content.addSubview(&view);
+            view
+        };
+        let camera = icon("camera.fill", "Pictures of this window go to the language model", &NSColor::systemOrangeColor());
+        let lock = icon("lock.fill", "Private details are hidden from the language model", &NSColor::secondaryLabelColor());
+
         let label = NSTextField::labelWithString(ns_string!(""), mtm);
         label.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightMedium })));
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -402,7 +421,7 @@ impl Pill {
 
         let view = View::new(Mood::Busy, "");
         Self {
-            tag: Tag::new(mtm), panel, glass, content, bars, label, yes, no, pause, stop, handler,
+            tag: Tag::new(mtm), panel, glass, content, bars, camera, lock, label, yes, no, pause, stop, handler,
             timer: None, resting: view.clone(), view, since: Instant::now(), level: 0.0,
         }
     }
@@ -460,6 +479,13 @@ impl Pill {
         let text = self.label.frame().size;
         let width = text.width.min(MAX_TEXT);
         let mut x = 16.0 + BARS as f64 * BAR * 2.0 + 8.0;
+        for (icon, visible) in [(&self.camera, self.view.camera), (&self.lock, self.view.lock)] {
+            icon.setHidden(!visible);
+            if visible {
+                icon.setFrame(NSRect::new(NSPoint::new(x, (HEIGHT - 18.0) / 2.0), NSSize::new(20.0, 18.0)));
+                x += 25.0;
+            }
+        }
         self.label.setFrame(NSRect::new(NSPoint::new(x, (HEIGHT - text.height) / 2.0), NSSize::new(width, text.height)));
         x += width + 10.0;
         let working = matches!(mood, Mood::Busy | Mood::Good | Mood::Bad) && self.view.lasts.is_none() && self.resting.mood != Mood::Busy;

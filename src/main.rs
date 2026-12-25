@@ -337,7 +337,7 @@ impl Person for Speaker {
 }
 
 fn working(p: &brain::Progress, request: &str) -> View {
-    let mut text = match p.plan.get(p.step.wrapping_sub(1)) {
+    let text = match p.plan.get(p.step.wrapping_sub(1)) {
         Some(step) => format!("{}/{} {step}", p.step, p.plan.len()),
         None if p.doing.is_empty() => format!("Thinking… “{request}”"),
         None => {
@@ -345,12 +345,6 @@ fn working(p: &brain::Progress, request: &str) -> View {
             letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
         }
     };
-    if p.picture {
-        text += "  📷";
-    }
-    if p.hidden > 0 {
-        text += &format!("  🔒{}", p.hidden);
-    }
     let mut tip: Vec<String> = p
         .plan
         .iter()
@@ -359,9 +353,9 @@ fn working(p: &brain::Progress, request: &str) -> View {
         .collect();
     tip.insert(0, format!("“{request}”"));
     if p.hidden > 0 {
-        tip.push(format!("🔒 {} private details hidden from the language model", p.hidden));
+        tip.push(format!("{} private details hidden from the language model", p.hidden));
     }
-    View { tip: tip.join("\n"), ..View::new(Mood::Busy, text) }
+    View { tip: tip.join("\n"), camera: p.picture, lock: p.hidden > 0, ..View::new(Mood::Busy, text) }
 }
 
 /// Runs one spoken request from the sound to the reply.
@@ -728,7 +722,7 @@ mod tests {
         p.plan = ["Open Safari", "Search", "Play"].map(String::from).to_vec();
         (p.step, p.hidden) = (2, 3);
         let view = working(&p, "x");
-        assert_eq!(view.text, "2/3 Search  🔒3");
+        assert!(view.text == "2/3 Search" && view.lock && !view.camera && view.tip.contains("3 private"));
         assert!(view.tip.contains("✓ Open Safari\n▸ Search\n○ Play"));
     }
 

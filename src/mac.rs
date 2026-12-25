@@ -48,6 +48,8 @@ pub struct Screen {
     pub site: String,
     /// A dialog or sheet is open.
     pub dialog: bool,
+    /// The window has more than was read, so a password field may be missing.
+    pub cut: bool,
     /// A web page is still arriving.
     pub loading: bool,
     /// The text the user has highlighted.
@@ -179,8 +181,28 @@ pub trait Desktop {
     fn look(&mut self) -> Result<Screen, String>;
     fn act(&mut self, action: &Action, screen: &Screen) -> Result<(), String>;
     fn picture(&mut self, screen: &Screen) -> Result<Picture, String>;
-    /// The names of what lies at a place of the last picture.
-    fn names_at(&self, place: Place, screen: &Screen) -> Vec<String>;
+    /// What lies at a place of the last picture. act() refuses if it became something risky.
+    fn spot(&mut self, place: Place) -> Spot;
+}
+
+/// What a click at a place would hit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spot {
+    /// Its own name first, then those of what it lies in.
+    pub names: Vec<String>,
+    pub button: bool,
+    pub dialog: bool,
+}
+
+impl Spot {
+    /// The question to ask first, and whether one yes is enough for the whole site.
+    pub fn risk(&self) -> Option<(String, bool)> {
+        if let Some(name) = self.names.iter().find(|n| crate::brain::is_risky_label(n)) {
+            return Some((format!("click {name}"), false));
+        }
+        let name = self.names.first().map_or("a button without a name", |n| n);
+        (self.button && (self.dialog || self.names.is_empty())).then(|| (format!("click {name}"), !self.dialog))
+    }
 }
 
 // ---- Accessibility helpers -----------------------------------------------
@@ -412,6 +434,7 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn visit(&mut self, element: &CFRetained<AXUIElement>, depth: usize, parent_label: &str, in_web: bool) {
         if depth > MAX_DEPTH || self.screen.elements.len() >= MAX_ELEMENTS || Instant::now() > self.deadline {
+            self.screen.cut = true;
             return;
         }
         let Some(mut node) = read(element, self.names) else { return };
@@ -496,6 +519,8 @@ pub struct Mac {
     /// The switches Dex turned on for that, to turn off at the end: apps may
     /// look or behave differently while they are on.
     switched: Vec<i32>,
+    /// The place that was checked last, and what was there.
+    checked: Option<(Place, Spot)>,
     /// Where the window of the last picture is.
     pictured: Option<CGRect>,
     /// Set to stop at once, also in the middle of an action.
@@ -537,7 +562,7 @@ impl Mac {
         unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT) };
         let names: Vec<_> = ATTRIBUTES.iter().map(|n| CFString::from_str(n)).collect();
         let names = CFArray::from_retained_objects(&names);
-        Self { names: unsafe { CFRetained::cast_unchecked(names) }, asked: HashSet::new(), switched: Vec::new(), pictured: None, cancel }
+        Self { names: unsafe { CFRetained::cast_unchecked(names) }, asked: HashSet::new(), switched: Vec::new(), pictured: None, checked: None, cancel }
     }
 
     fn walk(&self, app: &AXUIElement, front: &Front) -> (Screen, bool) {
@@ -696,14 +721,17 @@ impl Desktop for Mac {
                             crate::overlay::point_at(at, "Click");
                             self.go_on()?;
                             uncovered(at, screen.pid, screen.pid)?;
+                            self.still_fine(*place, at)?;
                             click_at(at);
                         }
-                        Move::Drag(from, to) => {
-                            let (from, to) = (self.place(*from)?, self.place(*to)?);
+                        Move::Drag(start, end) => {
+                            let (from, to) = (self.place(*start)?, self.place(*end)?);
                             crate::overlay::point_at(from, "Drag");
                             self.go_on()?;
                             uncovered(from, screen.pid, screen.pid)?;
                             uncovered(to, screen.pid, screen.pid)?;
+                            self.still_fine(*start, from)?;
+                            self.still_fine(*end, to)?;
                             self.drag(from, to)?;
                         }
                     }
@@ -721,12 +749,12 @@ impl Desktop for Mac {
             CGRequestScreenCaptureAccess();
             return Err("To see pictures and games I need the permission Screen Recording, in System Settings, Privacy and Security.".into());
         }
-        let (number, frame) = window_of(screen.pid).ok_or("There is no window to take a picture of.")?;
+        let (number, frame) = window_of(screen).ok_or("I can't find the window that I read. Try again.")?;
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let name = format!("window-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst));
         // The folder for temporary files belongs to the user alone.
         let (jpeg, bmp) = (std::env::temp_dir().join(format!("{name}.jpg")), std::env::temp_dir().join(format!("{name}.bmp")));
-        let made = (|| {
+        let made: Result<Picture, String> = (|| {
             run("/usr/sbin/screencapture", &["-x", "-o", "-t", "jpg", &format!("-l{number}"), &jpeg.to_string_lossy()])?;
             // DeepSeek counts at most about 1300 x 1300 dots; this is enough to read a board.
             run("/usr/bin/sips", &["-Z", "1000", "-s", "formatOptions", "70", &jpeg.to_string_lossy()])?;
@@ -735,38 +763,39 @@ impl Desktop for Mac {
             Ok(Picture { jpeg: base64(&read(&jpeg)?), rough: read(&bmp)? })
         })();
         let _ = (std::fs::remove_file(&jpeg), std::fs::remove_file(&bmp));
-        self.pictured = made.is_ok().then_some(frame);
-        made
+        let made: Picture = made?;
+        // Another page may have come up before the picture was taken.
+        let after = self.look()?;
+        if too_private(&after) || (&after.bundle, &after.site) != (&screen.bundle, &screen.site) {
+            return Err("The window changed, so I threw the picture away. Try again.".into());
+        }
+        self.pictured = Some(frame);
+        Ok(made)
     }
 
-    fn names_at(&self, place: Place, screen: &Screen) -> Vec<String> {
-        let Ok(at) = self.place(place) else { return Vec::new() };
-        let mut names = Vec::new();
-        let mut next = element_at(at).filter(|e| pid_of(e) == screen.pid || screen.site != "");
-        // The text on a button lies above the button itself.
-        for _ in 0..4 {
-            let Some(element) = next else { break };
-            names.extend(read(&element, &self.names).map(|n| n.label).filter(|l| !l.is_empty()));
-            next = get(&element, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok());
-        }
-        names
+    fn spot(&mut self, place: Place) -> Spot {
+        let spot = self.place(place).map(|at| self.spot_at(at)).unwrap_or_default();
+        self.checked = Some((place, spot.clone()));
+        spot
     }
 }
 
-/// The number and the place of an app's front window.
-fn window_of(pid: i32) -> Option<(i64, CGRect)> {
+/// The number and the place of the window that was read.
+fn window_of(screen: &Screen) -> Option<(i64, CGRect)> {
+    let near = |a: f64, b: f64| (a - b).abs() < 3.0;
     let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
     let windows = CGWindowListCopyWindowInfo(options, 0)?;
     items(&windows).into_iter().find_map(|w| {
         let window = w.downcast::<CFDictionary>().ok()?;
         let window: &CFDictionary<CFString, CFType> = unsafe { window.cast_unchecked() };
         let number = |key: &CFString| window.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
-        let (mine, normal) = unsafe { (number(kCGWindowOwnerPID)? == i64::from(pid), number(kCGWindowLayer)? == 0) };
+        let (mine, normal) = unsafe { (number(kCGWindowOwnerPID)? == i64::from(screen.pid), number(kCGWindowLayer)? == 0) };
         let bounds = window.get(unsafe { kCGWindowBounds })?.downcast::<CFDictionary>().ok()?;
         let mut frame = CGRect::default();
         let read = unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut frame) };
-        // Apps also have tiny helper windows.
-        (mine && normal && read && frame.size.width > 100.0 && frame.size.height > 100.0).then_some((number(unsafe { kCGWindowNumber })?, frame))
+        let (a, b) = (frame, screen.window);
+        let same = near(a.origin.x, b.origin.x) && near(a.origin.y, b.origin.y) && near(a.size.width, b.size.width) && near(a.size.height, b.size.height);
+        (mine && normal && read && same).then_some((number(unsafe { kCGWindowNumber })?, frame))
     })
 }
 
@@ -817,6 +846,36 @@ impl Mac {
         // At the very edge the click would miss the window.
         let part = |n: u16, size: f64| (f64::from(n) / 1000.0 * size).clamp(3.0, size - 3.0);
         Ok(CGPoint { x: w.origin.x + part(x, w.size.width), y: w.origin.y + part(y, w.size.height) })
+    }
+
+    fn spot_at(&self, at: CGPoint) -> Spot {
+        const BUTTONS: [&str; 9] =
+            ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXDisclosureTriangle"];
+        let mut spot = Spot::default();
+        let mut next = element_at(at);
+        // The text on a button lies above the button itself.
+        for level in 0..15 {
+            let Some(element) = next else { break };
+            let Some(node) = read(&element, &self.names) else { break };
+            if node.role == "AXWindow" && !node.subrole.contains("Dialog") {
+                break;
+            }
+            spot.dialog |= node.role == "AXSheet" || node.subrole.contains("Dialog");
+            // The title of a whole page says nothing about the place.
+            if level < 4 && node.role != "AXWebArea" {
+                spot.button |= BUTTONS.contains(&node.role.as_str());
+                spot.names.extend(Some(node.label).filter(|l| !l.is_empty()));
+            }
+            next = get(&element, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok());
+        }
+        spot
+    }
+
+    /// The page may have changed since the check, also while the user was asked.
+    fn still_fine(&self, place: Place, at: CGPoint) -> Result<(), String> {
+        let now = self.spot_at(at);
+        let known = self.checked.as_ref().is_some_and(|(p, before)| *p == place && *before == now);
+        if known || now.risk().is_none() { Ok(()) } else { Err("Something else is at that place now. Look at the new picture.".into()) }
     }
 
     /// Moves like a hand, in small steps: pages ignore a pointer that jumps.
@@ -1129,6 +1188,16 @@ mod tests {
         let login = Screen { elements: vec![Element { secure: true, ..Default::default() }], ..front("Safari", "Game", "") };
         assert!(too_private(&login));
         assert!(Picture::fake(9).looks_like(&Picture::fake(12)) && !Picture::fake(9).looks_like(&Picture::fake(90)));
+    }
+
+    #[test]
+    fn spots() {
+        let spot = |names: &[&str], button, dialog| Spot { names: names.iter().map(|n| n.to_string()).collect(), button, dialog }.risk();
+        assert_eq!(spot(&["8", "Board"], false, false), None);
+        assert_eq!(spot(&["New Game"], true, false), None);
+        assert_eq!(spot(&[&format!("{} Buy", "x ".repeat(90))], false, false).map(|r| r.1), Some(false), "long names count too");
+        assert_eq!(spot(&[], true, false).map(|r| r.1), Some(true));
+        assert_eq!(spot(&["Continue"], true, true), Some(("click Continue".into(), false)));
     }
 
     #[test]

@@ -607,7 +607,8 @@ impl Voice {
         if let Some(sound) = self.prepared.lock().unwrap().get(text) {
             return Some(sound.clone());
         }
-        let config = GenerationConfig { speed: 1.1, sid: 0, ..Default::default() };
+        // 6 is Michael, a male American voice.
+        let config = GenerationConfig { speed: 1.1, sid: 6, ..Default::default() };
         let audio = self.tts.lock().unwrap().generate_with_config(
             &text.replace('’', "'"),
             &config,
