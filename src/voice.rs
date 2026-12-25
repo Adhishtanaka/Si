@@ -23,7 +23,7 @@ const SHORT_SILENCE: f32 = 0.3;
 const MAX_SPEECH: f32 = 20.0;
 const ECHO_TAIL: Duration = Duration::from_millis(300);
 
-/// How loud the microphone and C's own voice are now, for the moving bars.
+/// How loud the microphone and Dex's own voice are now, for the moving bars.
 pub static HEARD: Level = Level(AtomicU32::new(0));
 pub static SPOKEN: Level = Level(AtomicU32::new(0));
 
@@ -72,7 +72,7 @@ pub fn after_wake(text: &str, wake: &[String]) -> Option<String> {
             && phrase.iter().zip(&heard).all(|(p, (h, _))| p == h);
         matches.then(|| {
             let rest = text[heard[phrase.len() - 1].1..].trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end();
-            // "Hey C, hey C" is still only the name.
+            // "Hey Dex, hey Dex" is still only the name.
             after_wake(rest, wake).filter(String::is_empty).unwrap_or_else(|| rest.to_string())
         })
     })
@@ -82,7 +82,7 @@ pub fn after_wake(text: &str, wake: &[String]) -> Option<String> {
 pub fn is_stop(text: &str) -> bool {
     const STOP: [&str; 4] = ["stop", "cancel", "abort", "nevermind"];
     const AROUND: [&str; 11] =
-        ["it", "that", "please", "now", "no", "oh", "okay", "ok", "hey", "just", "c"];
+        ["it", "that", "please", "now", "no", "oh", "okay", "ok", "hey", "just", "dex"];
     let said = plain(text).join(" ").replace("never mind", "nevermind").replace("forget it", "nevermind").replace("hold on", "stop");
     let said: Vec<&str> = said.split_whitespace().collect();
     said.iter().any(|w| STOP.contains(w))
@@ -109,7 +109,7 @@ pub fn is_fresh_start(text: &str) -> bool {
     ["new conversation", "start a new conversation", "start over", "forget this conversation"].contains(&plain(text).join(" ").as_str())
 }
 
-/// "Uh-huh": the listener wants C to go on. Speech to text writes such sounds in many
+/// "Uh-huh": the listener wants Dex to go on. Speech to text writes such sounds in many
 /// ways, so over a reply any single word counts, unless people interrupt with it.
 pub fn is_go_on(text: &str, over_reply: bool) -> bool {
     const GO_ON: [&str; 17] =
@@ -134,7 +134,7 @@ pub fn is_unfinished(text: &str) -> bool {
 /// Only a clear yes counts; "yeah no" and anything unexpected do not.
 pub fn is_yes(text: &str) -> bool {
     const YES: [&str; 9] = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "confirm", "goahead"];
-    const AROUND: [&str; 4] = ["please", "do", "it", "c"];
+    const AROUND: [&str; 4] = ["please", "do", "it", "dex"];
     let said = plain(text).join(" ").replace("go ahead", "goahead").replace("do it", "do it yes");
     let said: Vec<&str> = said.split_whitespace().collect();
     said.iter().any(|w| YES.contains(w))
@@ -201,7 +201,7 @@ fn without_loops(text: &str) -> String {
 }
 
 /// Speech to text by DeepSeek's service, which hears far better than the small
-/// local model. Gets only what was said to C.
+/// local model. Gets only what was said to Dex.
 pub fn transcribe_online(url: &str, key: &str, samples: &[f32]) -> Result<String, String> {
     const BOUNDARY: &str = "c-voice-agent-audio-boundary";
     let mut body = format!(
@@ -370,14 +370,14 @@ impl Drop for Source {
 }
 
 impl Mic {
-    /// A microphone that does not hear the Mac's own sound, so C can listen while it talks.
+    /// A microphone that does not hear the Mac's own sound, so Dex can listen while it talks.
     pub fn open_echo_free() -> Result<Self, String> {
         let (tx, chunks) = channel();
         let engine = unsafe { AVAudioEngine::new() };
         unsafe {
             let input = engine.inputNode();
             input.setVoiceProcessingEnabled_error(true).map_err(|e| e.localizedDescription().to_string())?;
-            // C listens all the time: music must not stay turned down.
+            // Dex listens all the time: music must not stay turned down.
             input.setVoiceProcessingOtherAudioDuckingConfiguration(AVAudioVoiceProcessingOtherAudioDuckingConfiguration {
                 enableAdvancedDucking: false.into(),
                 duckingLevel: AVAudioVoiceProcessingOtherAudioDuckingLevel::Min,
@@ -390,7 +390,7 @@ impl Mic {
     }
 
     /// The microphone as it is. Audio recorded while `muted` is set arrives as an
-    /// empty piece. This is decided while recording: by the time it is read, C
+    /// empty piece. This is decided while recording: by the time it is read, Dex
     /// may be silent again.
     pub fn open(muted: Arc<AtomicBool>) -> Result<Self, String> {
         let device = cpal::default_host().default_input_device().ok_or("No microphone found.")?;
@@ -516,9 +516,9 @@ pub struct Voice {
     prepared: Mutex<HashMap<&'static str, Sound>>,
     /// One reply at a time.
     turn: Mutex<()>,
-    /// True while C talks, so the microphone can ignore it.
+    /// True while Dex talks, so the microphone can ignore it.
     pub speaking: Arc<AtomicBool>,
-    /// True while C waits in the middle of a reply because the user speaks.
+    /// True while Dex waits in the middle of a reply because the user speaks.
     held: Arc<AtomicBool>,
     /// The last reply, to tell its echo from the user.
     echo: Mutex<Option<Echo>>,
@@ -616,7 +616,7 @@ impl Voice {
         Some((audio.samples().to_vec(), audio.sample_rate()))
     }
 
-    /// Whether a sentence is only C itself, heard through the microphone.
+    /// Whether a sentence is only Dex itself, heard through the microphone.
     pub fn judge(&self, text: &str, began: Instant) -> Heard {
         self.echo.lock().unwrap().as_ref().map_or(Heard::User, |e| e.judge(text, began))
     }
@@ -633,7 +633,7 @@ impl Voice {
     /// Prints and speaks; returns when the sound has ended, or soon after `cancel` is set.
     /// Gives the part that was spoken, from 0 to 1.
     pub fn say(self: &Arc<Self>, text: &str, cancel: &AtomicBool) -> f32 {
-        println!("C: {text}");
+        println!("Dex: {text}");
         let shown = text;
         let mut text = if PREPARED.contains(&text) { text.to_string() } else { speakable(text, &self.words) };
         if !text.contains(char::is_alphanumeric) {
@@ -649,7 +649,7 @@ impl Voice {
         let (length, mut spoken) = (text.len() as f32, 0.0);
         std::thread::spawn(move || {
             for sentence in sentences(&text) {
-                // Who speaks over C needs the processor for speech to text.
+                // Who speaks over Dex needs the processor for speech to text.
                 while maker.held.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -690,7 +690,7 @@ impl Voice {
 }
 
 /// "Done. I opened Mail." as two parts. A prepared reply stays in one piece.
-/// A long sentence is also cut at commas, so that C starts to speak sooner.
+/// A long sentence is also cut at commas, so that Dex starts to speak sooner.
 fn sentences(text: &str) -> Vec<&str> {
     if PREPARED.contains(&text) {
         return vec![text];
@@ -919,15 +919,14 @@ mod tests {
 
     #[test]
     fn wake_phrase() {
-        assert_eq!(wake("Hey C, open Safari.").as_deref(), Some("open Safari."));
-        assert_eq!(wake("Hey, see. Type Dear John.").as_deref(), Some("Type Dear John."));
-        assert_eq!(wake("Hey C.").as_deref(), Some(""));
-        assert_eq!(wake("Hey C. Hey C!").as_deref(), Some(""));
-        assert_eq!(wake("AC AC AC").as_deref(), Some(""));
-        assert_eq!(wake("Hey C, Casey called").as_deref(), Some("Casey called"));
+        assert_eq!(wake("Hey Dex, open Safari.").as_deref(), Some("open Safari."));
+        assert_eq!(wake("Hey, Decks. Type Dear John.").as_deref(), Some("Type Dear John."));
+        assert_eq!(wake("Hey Dex.").as_deref(), Some(""));
+        assert_eq!(wake("Hey Dex. Hey Dex!").as_deref(), Some(""));
+        assert_eq!(wake("Hey Dex, Casey called").as_deref(), Some("Casey called"));
         assert_eq!(wake("Hey Siri, open Safari"), None);
-        assert_eq!(wake("Hey Celia"), None);
-        assert_eq!(wake("I said hey C"), None);
+        assert_eq!(wake("Hey Derek"), None);
+        assert_eq!(wake("I said hey Dex"), None);
         assert_eq!(wake(""), None);
     }
 
@@ -986,7 +985,7 @@ mod tests {
             ("yes or no", 3000, Heard::Echo),
             ("stop", 2000, Heard::User),
             ("Should I click send in mail stop", 1100, Heard::StopOverEcho),
-            ("Hey C, open Safari and play music", 2000, Heard::User),
+            ("Hey Dex, open Safari and play music", 2000, Heard::User),
             ("yes", 4500, Heard::User),
             ("Should I click send in mail", 5000, Heard::User),
         ] {
@@ -994,15 +993,15 @@ mod tests {
         }
     }
 
-    /// Sends the wav files in C_WAVS to the online service.
+    /// Sends the wav files in DEX_WAVS to the online service.
     #[test]
     #[ignore]
     fn online_check() {
         let get = |n| std::env::var(n).unwrap_or_else(|_| panic!("set {n}"));
-        for file in std::fs::read_dir(get("C_WAVS")).unwrap().map(|f| f.unwrap().path()) {
+        for file in std::fs::read_dir(get("DEX_WAVS")).unwrap().map(|f| f.unwrap().path()) {
             let wave = Wave::read(file.to_str().unwrap()).unwrap();
             let start = Instant::now();
-            let text = transcribe_online(&get("C_ASR_URL"), &get("C_API_KEY"), wave.samples());
+            let text = transcribe_online(&get("DEX_ASR_URL"), &get("DEX_API_KEY"), wave.samples());
             println!("{:4}ms {}: {text:?}", start.elapsed().as_millis(), file.file_stem().unwrap().display());
             assert!(text.is_ok());
         }
@@ -1012,7 +1011,7 @@ mod tests {
     #[test]
     #[ignore]
     fn speech_check() {
-        let dir = std::env::var("C_WAVS").expect("set C_WAVS");
+        let dir = std::env::var("DEX_WAVS").expect("set DEX_WAVS");
         let whisper = Whisper::load("models").unwrap();
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
         files.sort();

@@ -1,4 +1,4 @@
-//! The pill: one line at the bottom of the screen that shows what C hears and does.
+//! The pill: one line at the bottom of the screen that shows what Dex hears and does.
 
 use crate::voice::{HEARD, SPOKEN};
 use dispatch2::DispatchQueue;
@@ -19,7 +19,7 @@ const BAR: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mood {
-    /// Waiting for "Hey C".
+    /// Waiting for "Hey Dex".
     Ready,
     /// The microphone is closed.
     Off,
@@ -86,7 +86,7 @@ pub fn hearing() {
     });
 }
 
-/// It was nothing for C.
+/// It was nothing for Dex.
 pub fn not_for_me() {
     with_pill(|p| {
         if p.view.mood == Mood::Hearing {
@@ -95,14 +95,14 @@ pub fn not_for_me() {
     });
 }
 
-/// Moves C's tag to a place on the screen, measured from the top left, and shows it
-/// there before C acts. Takes 0.15 seconds.
+/// Moves Dex's tag to a place on the screen, measured from the top left, and shows it
+/// there before Dex acts. Takes 0.15 seconds.
 pub fn point_at(at: CGPoint, what: &str) {
     if ON_PRESS.get().is_none() {
         return;
     }
     let what: String = what.chars().take(40).collect();
-    with_pill(move |p| p.tag.aim(at, &format!("C · {}", what.trim())));
+    with_pill(move |p| p.tag.aim(at, &format!("Dex · {}", what.trim())));
     let steps = if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() { 1 } else { 9 };
     for step in 1..=steps {
         with_pill(move |p| p.tag.glide(f64::from(step) / f64::from(steps)));
@@ -229,7 +229,7 @@ fn floating_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
 const RING: f64 = 22.0;
 const TAG: f64 = 22.0;
 
-/// The small sign that shows where C clicks and types: a ring with a label at its lower right.
+/// The small sign that shows where Dex clicks and types: a ring with a label at its lower right.
 struct Tag {
     panel: Retained<NSPanel>,
     ring: Retained<NSView>,
@@ -389,7 +389,7 @@ impl Pill {
         click.setDelaysPrimaryMouseButtonEvents(false);
         content.addGestureRecognizer(&click);
         let menu = NSMenu::new(mtm);
-        for (title, action) in [("Open memory", sel!(memory:)), ("Open log", sel!(log:)), ("Quit C", sel!(quit:))] {
+        for (title, action) in [("Open memory", sel!(memory:)), ("Open log", sel!(log:)), ("Quit Dex", sel!(quit:))] {
             let title = NSString::from_str(title);
             let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &title, Some(action), ns_string!("")) };
             unsafe { item.setTarget(Some(target)) };
@@ -519,7 +519,7 @@ impl Pill {
     }
 }
 
-/// The middle bars are the tallest. While C works in silence, a small wave runs through them.
+/// The middle bars are the tallest. While Dex works in silence, a small wave runs through them.
 fn bar_height(i: usize, time: f64, level: f64, working: bool) -> f64 {
     const SHAPE: [f64; BARS] = [0.5, 0.8, 1.0, 0.7, 0.45];
     let phase = i as f64 * 0.9;

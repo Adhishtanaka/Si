@@ -1,4 +1,4 @@
-//! C: say "Hey C" and a request, and it does it on this Mac.
+//! Dex: say "Hey Dex" and a request, and it does it on this Mac.
 
 mod brain;
 mod mac;
@@ -20,16 +20,16 @@ use std::time::{Duration, Instant};
 
 const MODELS: &str = "models";
 const ANSWER_TIME: Duration = Duration::from_secs(8);
-/// How long the user may go on after a reply without "Hey C".
+/// How long the user may go on after a reply without "Hey Dex".
 const FOLLOW_UP: Duration = Duration::from_secs(10);
-/// C waits at most this long for someone who talks over it; longer is a TV.
+/// Dex waits at most this long for someone who talks over it; longer is a TV.
 const MAX_HOLD: Duration = Duration::from_secs(8);
-/// The .env file, the models, the memory and the log are where C is started.
+/// The .env file, the models, the memory and the log are where Dex is started.
 const HOME: &str = ".";
 
-/// The ways Whisper spells "Hey C". The first one is shown to the user.
+/// The ways Whisper spells "Hey Dex". The first one is shown to the user.
 pub fn default_wake() -> Vec<String> {
-    ["hey c", "hey see", "hey sea", "hay c", "h c", "casey", "kasey", "hacey", "haci", "hazy", "ac", "a c", "kc", "k c"].map(String::from).to_vec()
+    ["hey dex", "hey dexter", "hey decks", "hey deck", "hey dax", "hay dex", "hey dix", "hey diggs", "hey digs", "hey dicks", "hey bex", "heydex"].map(String::from).to_vec()
 }
 
 /// The environment first, then .env.
@@ -47,11 +47,11 @@ fn read_env(file: &str, name: &str) -> Option<String> {
 
 fn llm() -> Result<Llm, String> {
     let get = |n| setting(n).unwrap_or_default();
-    let extra = match setting("C_EXTRA") {
-        Some(text) => serde_json::from_str(&text).map_err(|e| format!("C_EXTRA in .env is not a JSON object: {e}"))?,
+    let extra = match setting("DEX_EXTRA") {
+        Some(text) => serde_json::from_str(&text).map_err(|e| format!("DEX_EXTRA in .env is not a JSON object: {e}"))?,
         None => Default::default(),
     };
-    Ok(Llm { url: get("C_BASE_URL"), model: get("C_MODEL"), key: get("C_API_KEY"), extra })
+    Ok(Llm { url: get("DEX_BASE_URL"), model: get("DEX_MODEL"), key: get("DEX_API_KEY"), extra })
 }
 
 fn main() {
@@ -72,12 +72,12 @@ fn check_access() -> Result<(), String> {
     if mac::trusted() {
         return Ok(());
     }
-    Err("C needs permission to control this Mac: System Settings > Privacy & Security > Accessibility. \
-         Turn it on for the app you started C from, such as Terminal, then start C again."
+    Err("Dex needs permission to control this Mac: System Settings > Privacy & Security > Accessibility. \
+         Turn it on for the app you started Dex from, such as Terminal, then start Dex again."
         .into())
 }
 
-/// Shows what C sees, after a moment to switch to another window.
+/// Shows what Dex sees, after a moment to switch to another window.
 fn look() -> Result<(), String> {
     check_access()?;
     eprintln!("Reading the front window in 3 seconds.");
@@ -111,7 +111,7 @@ fn typed(task: &str) -> Result<(), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let talk = brain::Talk { memory: &Memory::new(HOME), turns: &[], follow_up: false };
     if let Some(result) = brain::run(task, &talk, &mut mac::Mac::new(cancel.clone()), &llm()?, &Keyboard, &cancel) {
-        println!("C: {}", result.unwrap_or_else(|problem| problem));
+        println!("Dex: {}", result.unwrap_or_else(|problem| problem));
     }
     Ok(())
 }
@@ -128,7 +128,7 @@ struct Control {
     answered: AtomicBool,
     paused: AtomicBool,
     conversation: Mutex<Conversation>,
-    /// Until then no "Hey C" is needed.
+    /// Until then no "Hey Dex" is needed.
     open_until: Mutex<Option<Instant>>,
 }
 
@@ -161,7 +161,7 @@ impl Conversation {
         (before, self.count)
     }
 
-    /// Without an answer the words were not for C.
+    /// Without an answer the words were not for Dex.
     fn answer(&mut self, number: usize, answer: &str) {
         self.last = Some(Instant::now());
         if answer.is_empty() {
@@ -206,7 +206,7 @@ impl Control {
         question.send(yes).is_ok()
     }
 
-    /// The time left to go on without "Hey C".
+    /// The time left to go on without "Hey Dex".
     fn open_for(&self) -> Option<Duration> {
         let until = *self.open_until.lock().unwrap();
         until.and_then(|t| t.checked_duration_since(Instant::now()))
@@ -269,14 +269,14 @@ impl Control {
     }
 }
 
-const OPEN: &str = "Listening… no need to say “Hey C”";
+const OPEN: &str = "Listening… no need to say “Hey Dex”";
 
 fn open(text: impl Into<String>, left: Duration) -> View {
     View { lasts: Some(left), ..View::new(Mood::Hearing, text) }
 }
 
 fn resting(paused: bool) -> View {
-    if paused { View::new(Mood::Off, "Not listening. Click to resume") } else { View::new(Mood::Ready, "Say “Hey C”") }
+    if paused { View::new(Mood::Off, "Not listening. Click to resume") } else { View::new(Mood::Ready, "Say “Hey Dex”") }
 }
 
 fn stopped() -> View {
@@ -345,6 +345,9 @@ fn working(p: &brain::Progress, request: &str) -> View {
             letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
         }
     };
+    if p.picture {
+        text += "  📷";
+    }
     if p.hidden > 0 {
         text += &format!("  🔒{}", p.hidden);
     }
@@ -364,7 +367,7 @@ fn working(p: &brain::Progress, request: &str) -> View {
 /// Runs one spoken request from the sound to the reply.
 fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&Online>, llm: &Llm, mut person: Speaker, follow_up: bool) {
     person.view(View::new(Mood::Busy, "Understanding…"));
-    // Only now is it certain that this was said to C.
+    // Only now is it certain that this was said to Dex.
     let better = online.and_then(|service| {
         voice::transcribe_online(&service.url, &service.key, audio)
             .map_err(|e| eprintln!("Online speech to text failed, using the local text: {e}"))
@@ -380,7 +383,7 @@ fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&Online>, ll
     let request = voice::after_wake(&better, wake).unwrap_or(better);
     println!("You: {request}");
     if request.is_empty() {
-        // Only "Hey C", which the local speech to text had not understood.
+        // Only "Hey Dex", which the local speech to text had not understood.
         *person.control.open_until.lock().unwrap() = Some(Instant::now() + ANSWER_TIME);
         person.view(open("Yes? I’m listening", ANSWER_TIME));
         person.voice.say(voice::YES, &cancel);
@@ -405,13 +408,13 @@ fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&Online>, ll
     let done = AtomicBool::new(false);
     let result = std::thread::scope(|s| {
         s.spawn(|| {
-            // The mouse is the user's: when they take it, C stops.
+            // The mouse is the user's: when they take it, Dex stops.
             mac::mark_pointer();
             while !done.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
                 if person.control.question.lock().unwrap().is_some() {
                     mac::mark_pointer();
                 } else if mac::user_moved_mouse() {
-                    println!("You moved the mouse, so C stopped.");
+                    println!("You moved the mouse, so Dex stopped.");
                     cancel.store(true, Ordering::SeqCst);
                     overlay::show(stopped());
                 }
@@ -427,7 +430,7 @@ fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&Online>, ll
     let answer = result.unwrap_or_else(|problem| problem);
     person.control.conversation.lock().unwrap().answer(turn, &answer);
     if answer.is_empty() {
-        // It was not for C. The user may still go on.
+        // It was not for Dex. The user may still go on.
         return person.view(person.control.open_for().map_or(resting(false), |left| open(OPEN, left)));
     }
     let view = View { tip: answer.clone(), ..View::new(mood, format!("{sign} {answer}")) };
@@ -474,7 +477,7 @@ fn open_mic(echo_free: bool, voice: &voice::Voice) -> Result<voice::Mic, String>
     if echo_free {
         match voice::Mic::open_echo_free() {
             Ok(mic) => return Ok(mic),
-            Err(e) => eprintln!("No echo cancellation ({e}): C can't listen while it speaks."),
+            Err(e) => eprintln!("No echo cancellation ({e}): Dex can't listen while it speaks."),
         }
     }
     voice::Mic::open(voice.speaking.clone())
@@ -488,14 +491,14 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
     let voice = Arc::new(voice::Voice::load(MODELS)?);
     let preparing = voice.clone();
     std::thread::spawn(move || preparing.prepare());
-    let wake: Arc<[String]> = setting("C_WAKE").map(|w| w.split(',').map(str::to_string).collect()).unwrap_or_else(default_wake).into();
-    if setting("C_BASE_URL").is_none() || setting("C_MODEL").is_none() {
+    let wake: Arc<[String]> = setting("DEX_WAKE").map(|w| w.split(',').map(str::to_string).collect()).unwrap_or_else(default_wake).into();
+    if setting("DEX_BASE_URL").is_none() || setting("DEX_MODEL").is_none() {
         println!("No language model in .env yet: only instant commands such as \"open Safari\" will work.");
     }
     let llm = Arc::new(llm()?);
-    let online: Option<Arc<Online>> = setting("C_ASR_URL").map(|url| {
+    let online: Option<Arc<Online>> = setting("DEX_ASR_URL").map(|url| {
         // The language model's key goes only to the service it belongs to.
-        let key = setting("C_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
+        let key = setting("DEX_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
         Arc::new(Online { key: key.unwrap_or_default(), url })
     });
     let mut echo_free = true;
@@ -503,11 +506,11 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
     println!("Listening. Say \"{}\" and what you want. Ctrl+C quits.", wake[0]);
     overlay::show(resting(false));
 
-    // After a bare "Hey C", the next sentence is the request.
+    // After a bare "Hey Dex", the next sentence is the request.
     let mut awake_until: Option<Instant> = None;
     // A request that broke off in the middle, waiting for the rest.
     let mut held: Vec<f32> = Vec::new();
-    // Since when C waits in the middle of its reply because someone speaks.
+    // Since when Dex waits in the middle of its reply because someone speaks.
     let mut held_since: Option<Instant> = None;
     // The text of what was said before a pause, made while waiting for more. With the length of the sound.
     let mut early: Option<(usize, std::thread::JoinHandle<String>)> = None;
@@ -530,7 +533,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
         any_sound |= chunk.as_ref().is_some_and(|(c, _)| c.iter().any(|s| *s != 0.0));
         if !any_sound && opened.elapsed() > Duration::from_secs(4) {
             if mic.is_echo_free() {
-                eprintln!("Echo cancellation gives no sound here: C can't listen while it speaks.");
+                eprintln!("Echo cancellation gives no sound here: Dex can't listen while it speaks.");
                 echo_free = false;
                 mic = open_mic(echo_free, &voice)?;
                 opened = Instant::now();
@@ -554,7 +557,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             continue;
         };
         if chunk.is_empty() {
-            segmenter.reset(); // C is speaking
+            segmenter.reset(); // Dex is speaking
             continue;
         }
         let was_hearing = segmenter.hearing_speech();
@@ -618,7 +621,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             let request = command.as_deref().unwrap_or(&text);
             let something = request.chars().any(char::is_alphanumeric);
 
-            // "Hey C, ..." with something else than an answer is a new request.
+            // "Hey Dex, ..." with something else than an answer is a new request.
             let new_request = command.is_some() && something && !voice::is_yes(request) && !voice::is_no(request);
             if !new_request && control.answer(voice::is_yes(request)) {
                 println!("You: {text}");
@@ -627,11 +630,11 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             let follow_up = command.is_none() && awake_until.is_none();
             if follow_up {
                 let open = control.open_until.lock().unwrap().is_some_and(|t| began < t) && !running;
-                // "Uh-huh" is an answer only when C asked something.
+                // "Uh-huh" is an answer only when Dex asked something.
                 let go_on = voice::is_go_on(request, answering) && !voice::is_bye(request) && !voice.last_reply_asks();
                 if !(open || answering) || go_on {
                     control.settle();
-                    continue; // not for C, and not printed either
+                    continue; // not for Dex, and not printed either
                 }
             }
             if voice::is_bye(request) {
@@ -662,7 +665,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
                 control.stop();
             }
             if answering {
-                // Should this turn out to be nothing for C, the conversation goes on.
+                // Should this turn out to be nothing for Dex, the conversation goes on.
                 *control.open_until.lock().unwrap() = Some(Instant::now() + FOLLOW_UP);
             }
             let cancel = Arc::new(AtomicBool::new(false));
@@ -739,9 +742,9 @@ mod tests {
 
     #[test]
     fn env_file() {
-        let file = "# C_MODEL=no\nC_MODEL = \"a=b\"\nC_API_KEY=\n";
-        assert_eq!(read_env(file, "C_MODEL").as_deref(), Some("a=b"));
-        assert_eq!(read_env(file, "C_API_KEY").as_deref(), Some(""));
-        assert_eq!(read_env(file, "C_WAKE"), None);
+        let file = "# DEX_MODEL=no\nDEX_MODEL = \"a=b\"\nDEX_API_KEY=\n";
+        assert_eq!(read_env(file, "DEX_MODEL").as_deref(), Some("a=b"));
+        assert_eq!(read_env(file, "DEX_API_KEY").as_deref(), Some(""));
+        assert_eq!(read_env(file, "DEX_WAKE"), None);
     }
 }

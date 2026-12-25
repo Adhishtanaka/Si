@@ -1,8 +1,8 @@
-# C
+# Dexter
 
-A voice agent for macOS 26 or later on Apple silicon. Say "Hey C, open Safari and search for flights to London" and it does it.
+Dexter, or Dex for short, is a voice agent for macOS 26 or later on Apple silicon. Say "Hey Dex, open Safari and search for flights to London" and it does it.
 
-Silero and a small Whisper model listen for "Hey C" on the Mac. What you say to C then goes to DeepSeek's speech-to-text (`C_ASR_URL`; leave it out to stay local). Kokoro speaks the replies. A language model you choose decides the actions. It reads the front window through the accessibility tree, so it needs no screenshots and no vision model.
+Silero and a small Whisper model listen for "Hey Dex" on the Mac. What you say to Dex then goes to DeepSeek's speech-to-text (`DEX_ASR_URL`; leave it out to stay local). Kokoro speaks the replies. A language model you choose decides the actions. It reads the front window through the accessibility tree. Only games, drawings and pages without readable text need a picture of the window, and for that the model must understand images.
 
 ## Start
 
@@ -12,32 +12,34 @@ cp .env.example .env        # then fill in the URL, model and key
 cargo run --release
 ```
 
-The model must support tool calling. Turn on **Accessibility** and **Microphone** in System Settings > Privacy & Security for the app you start C from, such as Terminal.
+The model must support tool calling. Turn on **Accessibility** and **Microphone** in System Settings > Privacy & Security for the app you start Dex from, such as Terminal. Games also need **Screen Recording**.
 
 ## Use
 
 | Say | What happens |
 |---|---|
-| "Hey C, ..." | Runs the request |
-| "Hey C" | Answers "Yes?" and takes the next sentence |
-| Anything, within 10 seconds after a reply | Goes on with the conversation, without "Hey C" |
-| "Uh-huh", "okay" while C talks | C waits a moment and goes on |
-| Anything else while C talks | C stops talking and answers you, without "Hey C" |
-| "Hey C, ..." while it works | Drops the current request and starts the new one |
-| "Remember that ...", "forget that ..." | Changes C's memory |
+| "Hey Dex, ..." | Runs the request |
+| "Hey Dex" | Answers "Yes?" and takes the next sentence |
+| Anything, within 10 seconds after a reply | Goes on with the conversation, without "Hey Dex" |
+| "Uh-huh", "okay" while Dex talks | Dex waits a moment and goes on |
+| Anything else while Dex talks | Dex stops talking and answers you, without "Hey Dex" |
+| "Hey Dex, ..." while it works | Drops the current request and starts the new one |
+| "Remember that ...", "forget that ..." | Changes Dex's memory |
 | "What do you know about me?", "What did I ask you yesterday?" | Looks in the memory and the log |
 | "New conversation" | Forgets what was just talked about, but not the memory |
-| "Thanks", "goodbye" | Ends the conversation; C waits for "Hey C" again |
-| "Stop" | Ends the running request, also while C talks |
+| "Thanks", "goodbye" | Ends the conversation; Dex waits for "Hey Dex" again |
+| "Stop" | Ends the running request, also while Dex talks |
 | "Yes" / "No" | Answers a question; no answer within 8 seconds means no |
-| "Hey C, stop listening" | Closes the microphone; click the pill to open it again |
-| "Hey C, quit" | Closes C |
+| "Hey Dex, stop listening" | Closes the microphone; click the pill to open it again |
+| "Hey Dex, quit" | Closes Dex |
 
-**Moving the mouse** while C works also stops it. What is already done stays done.
+**Moving the mouse** while Dex works also stops it. What is already done stays done.
 
-The pill at the bottom of the screen shows what C heard, the current step and the result. Its bars follow your voice and C's voice. Rest the pointer on it for the whole to-do list, press ⏸ to close the microphone and ✕ to stop the task, or right-click it to open the memory or the log, or to quit. While C works, a blue tag such as `C · Click Send` shows where it clicks and types. Both stay out of screen recordings.
+The pill at the bottom of the screen shows what Dex heard, the current step and the result. Its bars follow your voice and Dex's voice. Rest the pointer on it for the whole to-do list, press ⏸ to close the microphone and ✕ to stop the task, or right-click it to open the memory or the log, or to quit. While Dex works, a blue tag such as `Dex · Click Send` shows where it clicks and types. Both stay out of screen recordings.
 
-C remembers the last 10 exchanges of a conversation, for up to 10 minutes after the last one.
+Dex remembers the last 10 exchanges of a conversation, for up to 10 minutes after the last one.
+
+For prices, news and other things that change, Dex searches the web first: with DeepSeek's search when `DEX_BASE_URL` is DeepSeek, otherwise on Wikipedia.
 
 Clear commands such as "open Safari", "go to github.com", "scroll down", "new tab" and "press command T" run without the language model.
 
@@ -45,43 +47,43 @@ Without a microphone:
 
 ```sh
 cargo run --release -- --text "open Notes and write a shopping list"
-cargo run --release -- --look     # prints what C sees in the front window
+cargo run --release -- --look     # prints what Dex sees in the front window
 ```
 
-"Hey C" is short, so it can be missed or misheard, and someone called Casey will also wake it. A longer phrase such as "hey jarvis" is more reliable: set `C_WAKE` in `.env`.
+Whisper may misspell "Hey Dex", and similar words can wake it. To use another phrase, set `DEX_WAKE` in `.env`.
 
 ## Memory and log
 
-- **`memory.md`** holds what C knows about you, one fact per line. C also saves lasting facts you mention, and the pill then shows `Saved: ...`. Edit the file as you like. The newest facts, about 600 tokens, go along with every request; C searches for older ones when it needs them.
+- **`memory.md`** holds what Dex knows about you, one fact per line. Dex also saves lasting facts you mention, and the pill then shows `Saved: ...`. Edit the file as you like. The newest facts, about 600 tokens, go along with every request; Dex searches for older ones when it needs them.
 - **`log/`** has one text file per day with each request, action, answer, and the tokens used. Emails, numbers and passwords are left out. Files are deleted after 30 days.
 
-C doesn't save passwords, card numbers or keys, or facts that only a web page told it.
+Dex doesn't save passwords, card numbers or keys, or facts that only a web page told it.
 
 ## Safety
 
-C asks for a spoken yes before it:
+Dex asks for a spoken yes before it:
 
 - clicks buttons such as Send, Delete, Buy or Allow, buttons without a name, and buttons in dialogs
 - presses Return outside a search or address field
 - types into password fields, or types line breaks
+- opens a site that you did not name and that is not well known, or an address or search with much that you did not say
 - opens a web address that contains one of your private details, or types a hidden card number, key or password
 - does anything except scroll in terminals, code editors, System Settings and password apps
 
-These checks work on names and rules, so they can miss something. A web page can also try to mislead the language model. Don't leave C working alone on anything you can't afford to lose.
+These checks work on names and rules, so they can miss something. A web page can also try to mislead the language model. Don't leave Dex working alone on anything you can't afford to lose.
 
-C never types into a password field that got the focus by surprise, and never locks the Mac, logs out or force quits.
+Dex never types into a password field that got the focus by surprise, and never locks the Mac, logs out or force quits.
 
-**What leaves the Mac:** your request as text, the conversation, the facts C knows about you, the text of the front window and the text you highlighted go to the language model you set up. Password field contents are left out. With `C_ASR_URL` set, the audio of sentences said to C goes to that service. In the 10 seconds after a reply and while C talks, that can be anyone in the room. All other audio stays on the Mac.
+**What leaves the Mac:** your request as text, the conversation, the facts Dex knows about you, the text of the front window and the text you highlighted go to the language model you set up. Password field contents are left out. For games and drawings a picture of the front window goes along, and the pill shows 📷. Private details in a picture can't be hidden. No picture is taken of known mail, chat, bank and password apps or sites, or of a window with a password field. Search words go to DeepSeek or Wikipedia. With `DEX_ASR_URL` set, the audio of sentences said to Dex goes to that service. In the 10 seconds after a reply and while Dex talks, that can be anyone in the room. All other audio stays on the Mac.
 
-**Private details are hidden first.** The language model gets `[EMAIL_1]` instead of an email address. The same goes for phone and card numbers, API keys, and values after words like "password:" or "PIN:". The real values come back only on your Mac, in what C types, says and shows. The 🔒 on the pill counts them. This is not perfect: unusual formats, or a value cut in two on screen, can be missed. Names and all other text are sent. Private things you say aloud are in the audio sent to `C_ASR_URL`.
+**Private details are hidden first.** The language model gets `[EMAIL_1]` instead of an email address. The same goes for phone and card numbers, API keys, and values after words like "password:" or "PIN:". The real values come back only on your Mac, in what Dex types, says and shows. The 🔒 on the pill counts them. This is not perfect: unusual formats, or a value cut in two on screen, can be missed. Names and all other text are sent. Private things you say aloud are in the audio sent to `DEX_ASR_URL`.
 
 ## Limits
 
-- Apps that show nothing to Accessibility, such as games and canvas apps, can't be controlled.
-- C hears you while it speaks because macOS removes the Mac's own sound from the microphone. Where that doesn't work, C says so in its log and doesn't listen while it speaks.
-- Pictures are read by their description (alt text). C can't see a picture without one.
+- Playing games with pictures is new and has not been tried in real games yet. Each look takes a second or more, so fast games are out of reach.
+- Dex hears you while it speaks because macOS removes the Mac's own sound from the microphone. Where that doesn't work, Dex says so in its log and doesn't listen while it speaks.
 - In a code editor, highlighted text is only found if the editor shares it with Accessibility.
-- C searches its memory by words, not by meaning: "car" doesn't find "Toyota".
+- Dex searches its memory by words, not by meaning: "car" doesn't find "Toyota".
 - Kokoro doesn't know every name: unknown words are said in parts or spelled out.
 - English only. Shortcuts assume a US keyboard layout.
 
@@ -94,5 +96,5 @@ cargo test --release
 Speech check: make 16 kHz wav files, named `wake...` when they contain the wake phrase, then run
 
 ```sh
-C_WAVS=/path/to/wavs cargo test --release speech_check -- --ignored --nocapture
+DEX_WAVS=/path/to/wavs cargo test --release speech_check -- --ignored --nocapture
 ```

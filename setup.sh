@@ -15,7 +15,7 @@ base=https://github.com/k2-fsa/sherpa-onnx/releases/download
 
 get() { # <url> <file>: resumes, and reconnects when the transfer stalls
   for _ in $(seq 30); do
-    curl -fL -sS -C - --connect-timeout 20 --speed-limit 1000 --speed-time 20 -o "$2" "$1" && return
+    curl -fL -sS -Dex - --connect-timeout 20 --speed-limit 1000 --speed-time 20 -o "$2" "$1" && return
     sleep 2
   done
   echo "Could not download $1. Run ./setup.sh again to continue." >&2
