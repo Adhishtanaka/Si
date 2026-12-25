@@ -1,0 +1,8 @@
+.env
+.DS_Store
+models/
+target/
+memory.md
+memory.md.new
+voice.bin
+log/
