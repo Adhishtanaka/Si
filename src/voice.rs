@@ -148,6 +148,15 @@ pub fn is_no(text: &str) -> bool {
     matches!(plain(text)[..], [ref no, ..] if ["no", "nope", "dont"].contains(&no.as_str()))
 }
 
+/// "No, the other one": a no that says what to do instead. In doubt it is only a no.
+pub fn names_another(text: &str) -> bool {
+    const INSTEAD: [&str; 11] = ["use", "other", "another", "instead", "rather", "pick", "choose", "try", "take", "one", "select"];
+    const AGAINST: [&str; 12] = ["no", "not", "dont", "never", "leave", "stop", "skip", "forget", "cancel", "nothing", "none", "without"];
+    let said = plain(text);
+    let rest = said.get(1..).unwrap_or_default();
+    said.first().is_some_and(|w| w != "dont") && rest.iter().any(|w| INSTEAD.contains(&w.as_str())) && !rest.iter().any(|w| AGAINST.contains(&w.as_str()))
+}
+
 // ---- Speech to text ------------------------------------------------------
 
 pub struct Whisper(OfflineRecognizer);

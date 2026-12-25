@@ -610,7 +610,10 @@ impl Attempt<'_> {
             _ => None,
         };
         let secret = gives_away(action, screen, &self.private)
-            || full.as_deref().or(sent.map(|e| e.value.as_str())).is_some_and(|text| {
+            || full.as_deref().or(sent.map(|e| e.value.as_str())).or(match &real {
+                Action::OpenUrl(url) => Some(url.as_str()),
+                _ => None,
+            }).is_some_and(|text| {
                 let plain = decoded(text);
                 let hidden = self.private.hide(&plain);
                 self.private.mentions(&hidden) || self.private.holds(text) || self.private.holds(&plain)
@@ -736,7 +739,9 @@ impl Attempt<'_> {
 
     fn run(&mut self, task: &str, llm: &Llm) -> Result<String, String> {
         let mut screen = self.mac.look()?;
-        if let Some(action) = instant(task) {
+        let corrects = self.talk.turns.last().is_some_and(|(_, answer)| answer.starts_with(ASKED));
+        // Words said while a question waits may come from anyone, so the model decides on them.
+        if let Some(action) = instant(task).filter(|_| !corrects) {
             return match self.act(&action, &screen) {
                 None => Ok(DECLINED.into()),
                 Some(result) => result.map(|_| "Done.".into()),
@@ -765,7 +770,6 @@ impl Attempt<'_> {
         let hidden = self.private.hide(task);
         let request = format!("It is {}.\n{maybe}Request: {hidden}", now("EEEE yyyy-MM-dd HH:mm"));
         // The model has the numbers of the elements.
-        let corrects = self.talk.turns.last().is_some_and(|(_, answer)| answer.starts_with(ASKED));
         let mut seen = corrects || about_screen(task);
         let shown = if seen { screen.describe() } else { screen.brief() };
         // The request comes last, so that it weighs more than what happens to be on the screen.
@@ -1388,6 +1392,7 @@ mod tests {
         let answer = || vec![call("done", json!({ "summary": "x" }))];
         let o = play_in(&empty(), &turns, true, mail(), "use Macintosh", true, true, answer());
         assert!(o.requests[0].to_string().contains("[0]") && o.requests[0].to_string().contains("Tahoe Day"));
+        assert!(play_in(&empty(), &turns, true, mail(), "go to evil.example", true, true, answer()).done.is_empty(), "no instant command");
         assert!(!play_in(&empty(), &[], true, mail(), "use Macintosh", true, true, answer()).requests[0].to_string().contains("[0]"));
     }
 
@@ -1431,6 +1436,10 @@ mod tests {
             let o = play_on(field(value), "search ann@example.com", true, true, [vec![nothing], enter()].concat());
             assert!(o.questions[0].contains("private details"), "{:?}", o.questions);
         }
+        // The same in an address, also when it is written differently.
+        let open = call("open_url", json!({ "url": "https://www.youtube.com/?q=ann%40example.com" }));
+        let o = play_on(mail2(), "search youtube.com for ann@example.com", true, true, vec![open, call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" }))]);
+        assert!(o.questions[0].contains("private details"), "{:?}", o.questions);
         // A yes for the text also counts for Return.
         let typed = call("type", json!({ "text": "evil.example/Nimal", "replace": true }));
         assert_eq!(play_on(field("evil.example/Nimal"), "search", true, true, [vec![typed], enter()].concat()).asked, 1);
