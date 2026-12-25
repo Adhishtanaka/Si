@@ -2,12 +2,12 @@
 
 Dexter, or Dex for short, is a voice agent for macOS 26 or later on Apple silicon. Say "Hey Dex, open Safari and search for flights to London" and it does it.
 
-Silero and a small Whisper model listen for "Hey Dex" on the Mac. What you say to Dex then goes to DeepSeek's speech-to-text (`DEX_ASR_URL`; leave it out to stay local). Kokoro speaks the replies. A language model you choose decides the actions. It reads the front window through the accessibility tree. Only games, drawings and pages without readable text need a picture of the window, and for that the model must understand images.
+Silero and a small Whisper model listen for "Hey Dex" on the Mac. What you say to Dex then goes to DeepSeek's speech-to-text (`DEX_ASR_URL`; leave it out to stay local). Pocket TTS speaks the replies, also on the Mac. A language model you choose decides the actions. It reads the front window through the accessibility tree. Only games, drawings and pages without readable text need a picture of the window, and for that the model must understand images.
 
 ## Start
 
 ```sh
-./setup.sh                  # downloads the speech models, about 500 MB
+./setup.sh                  # downloads the speech models, about 300 MB
 cp .env.example .env        # then fill in the URL, model and key
 cargo run --release
 ```
@@ -19,7 +19,7 @@ The model must support tool calling. Turn on **Accessibility** and **Microphone*
 | Say | What happens |
 |---|---|
 | "Hey Dex, ..." | Runs the request |
-| "Hey Dex" | Answers "Yes?" and takes the next sentence |
+| "Hey Dex" | Answers "Yes, I'm here" and takes the next sentence |
 | Anything, within 10 seconds after a reply | Goes on with the conversation, without "Hey Dex" |
 | "Uh-huh", "okay" while Dex talks | Dex waits a moment and goes on |
 | Anything else while Dex talks | Dex stops talking and answers you, without "Hey Dex" |
@@ -48,6 +48,7 @@ Without a microphone:
 
 ```sh
 cargo run --release -- --text "open Notes and write a shopping list"
+cargo run --release -- --muted    # starts with the microphone off; click the pill to open it
 cargo run --release -- --look     # prints what Dex sees in the front window
 ```
 
@@ -85,7 +86,7 @@ Dex never types into a password field that got the focus by surprise, and never 
 - Dex hears you while it speaks because macOS removes the Mac's own sound from the microphone. Where that doesn't work, Dex says so in its log and doesn't listen while it speaks.
 - In a code editor, highlighted text is only found if the editor shares it with Accessibility.
 - Dex searches its memory by words, not by meaning: "car" doesn't find "Toyota".
-- Kokoro doesn't know every name: unknown words are said in parts or spelled out.
+- The voice speaks English only, and can say unusual names wrong.
 - English only. Shortcuts assume a US keyboard layout.
 
 ## Tests
@@ -99,3 +100,11 @@ Speech check: make 16 kHz wav files, named `wake...` when they contain the wake 
 ```sh
 DEX_WAVS=/path/to/wavs cargo test --release speech_check -- --ignored --nocapture
 ```
+
+## License
+
+Dexter's code is under the [MIT license](LICENSE). The models are downloaded separately and keep their own licenses:
+
+- Voice model: [Pocket TTS](https://huggingface.co/kyutai/pocket-tts) by Kyutai, CC BY 4.0, converted to ONNX by [KevinAHM](https://huggingface.co/KevinAHM/pocket-tts-onnx)
+- Voice: Bill Boerst from [Voice-Zero](https://github.com/OwenTyme/voice-zero), LibriVox recordings, CC0
+- Speech to text: [Whisper](https://github.com/openai/whisper) by OpenAI, MIT; speech detection: [Silero VAD](https://github.com/snakers4/silero-vad), MIT; both run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Apache 2.0

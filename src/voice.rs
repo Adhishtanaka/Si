@@ -1,11 +1,11 @@
-//! Ears and mouth: microphone -> VAD -> Whisper, and Kokoro -> speaker.
+//! Ears and mouth: microphone -> VAD -> Whisper, and Pocket TTS -> speaker.
 
 use block2::RcBlock;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use objc2::rc::Retained;
 use objc2_avf_audio::*;
 use sherpa_onnx::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -514,8 +514,8 @@ pub fn began(audio: &[f32], at: Instant) -> Instant {
 // ---- Text to speech ------------------------------------------------------
 
 /// Replies that must come at once, prepared at the start.
-pub const YES: &str = "Yes?";
-pub const STOPPED: &str = "Stopped.";
+pub const YES: &str = "Yes, I'm here.";
+pub const STOPPED: &str = "I stopped.";
 pub const PAUSED: &str = "Okay. Click me to listen again.";
 const PREPARED: [&str; 5] = [YES, STOPPED, PAUSED, "Done.", "Okay, I won't."];
 
@@ -523,8 +523,8 @@ type Sound = (Vec<f32>, i32);
 
 pub struct Voice {
     tts: Mutex<OfflineTts>,
-    /// The words Kokoro can pronounce. It silently skips all others.
-    words: HashSet<String>,
+    /// Ten seconds of the voice to speak with.
+    sample: Sound,
     prepared: Mutex<HashMap<&'static str, Sound>>,
     /// One reply at a time.
     turn: Mutex<()>,
@@ -584,27 +584,27 @@ impl Echo {
 
 impl Voice {
     pub fn load(models: &str) -> Result<Self, String> {
-        let dir = format!("{models}/kokoro-en-v0_19");
-        let lexicon = format!("{models}/lexicon-en-us.txt");
-        let words = std::fs::read_to_string(&lexicon)
-            .map_err(|_| "Could not find the pronunciation list. Run ./setup.sh first.")?
-            .lines()
-            .filter_map(|l| Some(l.split_once(" ||")?.0.to_lowercase()))
-            .collect();
+        const MISSING: &str = "Could not load the voice. Run ./setup.sh first.";
+        let file = |name: &str| Some(format!("{models}/sherpa-onnx-pocket-tts-int8-2026-01-26/{name}"));
         let mut config = OfflineTtsConfig::default();
-        // The smaller int8 model takes three times as long on Apple silicon.
-        config.model.kokoro = OfflineTtsKokoroModelConfig {
-            model: Some(format!("{dir}/model.onnx")),
-            voices: Some(format!("{dir}/voices.bin")),
-            tokens: Some(format!("{dir}/tokens.txt")),
-            lexicon: Some(lexicon),
-            length_scale: 1.0,
-            ..Default::default()
+        config.model.pocket = OfflineTtsPocketModelConfig {
+            lm_flow: file("lm_flow.int8.onnx"),
+            lm_main: file("lm_main.int8.onnx"),
+            encoder: file("encoder.onnx"),
+            decoder: file("decoder.int8.onnx"),
+            text_conditioner: file("text_conditioner.onnx"),
+            vocab_json: file("vocab.json"),
+            token_scores_json: file("token_scores.json"),
+            // One voice: its sample is read only once.
+            voice_embedding_cache_capacity: 1,
         };
-        // Kokoro gets slower again with more threads than fast cores.
-        config.model.num_threads = 4;
-        let tts = OfflineTts::create(&config).ok_or("Could not load Kokoro. Run ./setup.sh first.")?;
-        Ok(Self { tts: Mutex::new(tts), words, prepared: Mutex::default(), turn: Mutex::default(), speaking: Arc::default(), held: Arc::default(), echo: Mutex::default() })
+        config.model.num_threads = 2;
+        let tts = OfflineTts::create(&config).ok_or(MISSING)?;
+        let sample = Wave::read(&format!("{models}/bill_boerst.wav")).ok_or(MISSING)?;
+        // Up to a pause: only ten seconds are used, which would end in the middle of a word.
+        let length = (sample.sample_rate() as f32 * 9.85) as usize;
+        let sample = (sample.samples().iter().take(length).copied().collect(), sample.sample_rate());
+        Ok(Self { tts: Mutex::new(tts), sample, prepared: Mutex::default(), turn: Mutex::default(), speaking: Arc::default(), held: Arc::default(), echo: Mutex::default() })
     }
 
     pub fn prepare(&self) {
@@ -619,14 +619,21 @@ impl Voice {
         if let Some(sound) = self.prepared.lock().unwrap().get(text) {
             return Some(sound.clone());
         }
-        // 2 is Nicole. The others: 0 default, 1 Bella, 3 Sarah, 4 Sky, 5 Adam, 6 Michael, 7 Emma, 8 Isabella, 9 George, 10 Lewis.
-        let config = GenerationConfig { speed: 1.1, sid: 2, ..Default::default() };
-        let audio = self.tts.lock().unwrap().generate_with_config(
-            &text.replace('’', "'"),
-            &config,
-            None::<fn(&[f32], f32) -> bool>,
-        )?;
-        Some((audio.samples().to_vec(), audio.sample_rate()))
+        // A reply that starts with this word would say it twice, and needs no other start.
+        let lead = if text.starts_with("Okay") { "" } else { LEAD };
+        // 12.5 frames are a second. Now and then the voice would not stop by itself.
+        let longest = 35 + text.len() * 3 / 2;
+        let config = GenerationConfig {
+            reference_audio: Some(self.sample.0.clone()),
+            reference_sample_rate: self.sample.1,
+            // With a fixed seed the first word always sounds the same.
+            extra: Some(HashMap::from([("seed".into(), serde_json::json!(7)), ("max_frames".into(), serde_json::json!(longest))])),
+            ..Default::default()
+        };
+        let audio = self.tts.lock().unwrap().generate_with_config(&format!("{lead}{text}"), &config, None::<fn(&[f32], f32) -> bool>)?;
+        let rate = audio.sample_rate();
+        let samples = if lead.is_empty() { audio.samples() } else { without_lead(audio.samples(), rate) };
+        Some((samples.to_vec(), rate))
     }
 
     /// Whether a sentence is only Dex itself, heard through the microphone.
@@ -648,7 +655,7 @@ impl Voice {
     pub fn say(self: &Arc<Self>, text: &str, cancel: &AtomicBool) -> f32 {
         println!("Dex: {text}");
         let shown = text;
-        let mut text = if PREPARED.contains(&text) { text.to_string() } else { speakable(text, &self.words) };
+        let mut text = if PREPARED.contains(&text) { text.to_string() } else { speakable(text) };
         if !text.contains(char::is_alphanumeric) {
             text = "The answer is on the screen.".into();
         }
@@ -702,6 +709,24 @@ impl Voice {
     }
 }
 
+/// The first sound of each piece comes out as a noise, so a word goes first and is cut off.
+const LEAD: &str = "Okay... ";
+
+/// The sound after the first word. When the pause can't be found the word stays, which does no harm.
+fn without_lead(samples: &[f32], rate: i32) -> &[f32] {
+    let step = rate as usize / 100;
+    let mut quiet = 0;
+    for (i, part) in samples.chunks(step).enumerate().take(130) {
+        let silent = part.iter().all(|s| s.abs() < 0.013);
+        // The short gap before the "k" comes earlier.
+        if !silent && quiet >= 5 && i > 28 {
+            return &samples[(i - 2) * step..];
+        }
+        quiet = if silent && i > 25 { quiet + 1 } else { 0 };
+    }
+    samples
+}
+
 /// "Done. I opened Mail." as two parts. A prepared reply stays in one piece.
 /// A long sentence is also cut at commas, so that Dex starts to speak sooner.
 fn sentences(text: &str) -> Vec<&str> {
@@ -722,16 +747,15 @@ fn sentences(text: &str) -> Vec<&str> {
     out.into_iter().map(str::trim).filter(|s| !s.is_empty()).collect()
 }
 
-/// Rewrites text so that Kokoro says all of it: it silently skips every word
-/// that is not in its list, which includes all numbers.
-fn speakable(text: &str, known: &HashSet<String>) -> String {
+/// Writes numbers and signs as words, because the voice reads them badly.
+fn speakable(text: &str) -> String {
     let text = text.replace('’', "'").replace(['-', '–', '—', '/', '_'], " ");
     let mut out: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         let core = word.trim_matches(|c: char| !c.is_alphanumeric() && !"$€£%&@#+=".contains(c));
         let start = word.find(core).unwrap_or(0) + core.len();
         let pause = word[start..].chars().find(|c| ".,!?;:".contains(*c));
-        let mut said = if known.contains(&core.to_lowercase()) { vec![core.to_string()] } else { say_parts(core, known) };
+        let mut said = say_parts(core);
         if let (Some(last), Some(p)) = (said.last_mut(), pause) {
             last.push(p);
         }
@@ -740,12 +764,12 @@ fn speakable(text: &str, known: &HashSet<String>) -> String {
     out.join(" ")
 }
 
-fn say_parts(word: &str, known: &HashSet<String>) -> Vec<String> {
+fn say_parts(word: &str) -> Vec<String> {
     let owned = |w: &str| vec![w.to_string()];
     // "$20" is said "twenty dollars".
     for (sign, name) in [('$', "dollars"), ('€', "euros"), ('£', "pounds")] {
         if let Some(rest) = word.strip_prefix(sign).filter(|r| !r.is_empty()) {
-            return [say_parts(rest, known), owned(name)].concat();
+            return [say_parts(rest), owned(name)].concat();
         }
     }
     let mut out = Vec::new();
@@ -763,15 +787,12 @@ fn say_parts(word: &str, known: &HashSet<String>) -> Vec<String> {
             out.extend(number(&digits, decimals).into_iter().map(String::from));
         } else if c.is_alphabetic() || c == '\'' {
             i += 1;
-            // Splits "VSCode" into "VS" and "Code".
-            while i < chars.len()
-                && (chars[i].is_alphabetic() || chars[i] == '\'')
-                && !(chars[i].is_uppercase() && (chars[i - 1].is_lowercase() || chars.get(i + 1).is_some_and(|n| n.is_lowercase())))
-            {
+            while i < chars.len() && (chars[i].is_alphabetic() || chars[i] == '\'') {
                 i += 1;
             }
-            let part: String = chars[from..i].iter().collect();
-            out.extend(say_unknown(&part, known));
+            // The voice knows only English letters.
+            let part: String = chars[from..i].iter().map(|c| if c.is_uppercase() { *c } else { without_accent(*c) }).filter(|c| c.is_ascii_alphabetic() || *c == '\'').collect();
+            out.extend(Some(part).filter(|p| !p.is_empty()));
         } else {
             i += 1;
             let between_digits = from > 0 && chars[from - 1].is_ascii_digit() && chars.get(i).is_some_and(char::is_ascii_digit);
@@ -789,30 +810,6 @@ fn say_parts(word: &str, known: &HashSet<String>) -> Vec<String> {
         }
     }
     out
-}
-
-/// A word as it is, as the fewest known words it is made of, or spelled out.
-fn say_unknown(word: &str, known: &HashSet<String>) -> Vec<String> {
-    let plain: String = word.to_lowercase().chars().map(without_accent).filter(char::is_ascii_alphabetic).collect();
-    if known.contains(&plain) {
-        return vec![plain];
-    }
-    let short_name = word.len() <= 4 && word.chars().all(char::is_uppercase);
-    if !short_name {
-        // best[i]: the fewest words that make up the first i letters.
-        let mut best: Vec<Option<Vec<&str>>> = vec![None; plain.len() + 1];
-        best[0] = Some(Vec::new());
-        for end in 2..=plain.len() {
-            best[end] = (0..end - 1)
-                .filter(|start| known.contains(&plain[*start..end]))
-                .filter_map(|start| Some([best[start].as_ref()?.as_slice(), &[&plain[start..end]]].concat()))
-                .min_by_key(Vec::len);
-        }
-        if let Some(parts) = best.pop().flatten() {
-            return parts.into_iter().map(String::from).collect();
-        }
-    }
-    plain.chars().map(String::from).collect()
 }
 
 fn without_accent(c: char) -> char {
@@ -1060,19 +1057,29 @@ mod tests {
 
     #[test]
     fn every_word_can_be_spoken() {
-        let known: HashSet<String> = "you have emails at code live stream cafe it's opened the".split(' ').map(String::from).collect();
         for (text, said) in [
             ("You have 3 emails.", "You have three emails."),
             ("$1,250.50, 45%", "one thousand two hundred fifty point five zero dollars, forty five percent"),
             ("12:05 2026", "twelve zero five two thousand twenty six"),
-            ("Opened VSCode!", "Opened v s code!"),
-            ("the livestream, café; it’s", "the live stream, cafe; it's"),
-            ("Xq", "x q"),
-            ("a@b.com", "a at b dot c o m"),
+            ("Opened VSCode!", "Opened VSCode!"),
+            ("the livestream, café; it’s", "the livestream, cafe; it's"),
+            ("iPhone 17e", "iPhone seventeen e"),
+            ("a@b.com", "a at b dot com"),
             ("你好 👍", ""),
         ] {
-            assert_eq!(speakable(text, &known).trim(), said, "{text}");
+            assert_eq!(speakable(text).trim(), said, "{text}");
         }
+    }
+
+    #[test]
+    fn the_first_word_is_cut_off() {
+        let sound = |parts: &[(f32, usize)]| parts.iter().flat_map(|(level, ms)| vec![*level; ms * 24]).collect::<Vec<f32>>();
+        let lead = [(0.3, 60), (0.01, 70), (0.2, 200), (0.0, 80)];
+        let all = sound(&[&lead[..], &[(0.1, 500)]].concat());
+        assert_eq!(without_lead(&all, 24_000).len(), 520 * 24);
+        // No pause: nothing is lost.
+        let all = sound(&[(0.3, 900)]);
+        assert_eq!(without_lead(&all, 24_000).len(), all.len());
     }
 
     #[test]
@@ -1097,19 +1104,26 @@ mod tests {
     #[ignore]
     fn voice_check() {
         let voice = Voice::load("models").unwrap();
-        assert!(PREPARED.iter().all(|t| speakable(t, &voice.words) == *t));
-        for text in ["You have 3 new emails, 12:45 PM, $20.", "I opened VSCode.", "The Wanniyala-Aetto play a lofi livestream.", "Adhish", "Should I click Send, in Mail? Say yes or no."] {
-            let said = speakable(text, &voice.words);
-            let skipped: Vec<_> = said.split_whitespace().filter(|w| !voice.words.contains(&w.trim_matches(|c: char| ".,!?;:".contains(c)).to_lowercase())).collect();
-            println!("{text} -> {said}");
-            assert!(skipped.is_empty(), "{skipped:?}");
-        }
-        for text in ["Done.", "I opened Safari and searched for flights to London."] {
+        assert!(PREPARED.iter().all(|t| speakable(t) == *t));
+        let whisper = Whisper::load("models").unwrap();
+        let lines = [
+            "Hey, I'm Dex. I use your Mac for you.", YES, "I opened Safari and found three flights to London.", "Should I click Send, in Mail?", "Done.",
+            "Dexter is free and open source. Say hey Dex.", "The iPhone 17e costs $699.", "I opened gsmarena.com for you.", "Should I click Macintosh, in System Settings? Say yes or no.",
+            STOPPED, PAUSED, "Okay, I won't.", "Bitcoin is at $87,000 as of today.", "My moves don't change anything here, so I stopped.", "What would you like me to do next?",
+        ];
+        for (i, text) in lines.iter().enumerate() {
             let start = Instant::now();
-            let (samples, rate) = voice.synthesize(text).unwrap();
-            let seconds = samples.len() as f32 / rate as f32;
-            println!("{:4}ms for {seconds:.1}s of speech: {text}", start.elapsed().as_millis());
-            assert!(seconds > 0.2 && samples.iter().any(|s| s.abs() > 0.05));
+            let (samples, rate) = voice.synthesize(&speakable(text)).unwrap();
+            let (made, seconds) = (start.elapsed().as_millis(), samples.len() as f32 / rate as f32);
+            if let Ok(dir) = std::env::var("DEX_OUT") {
+                assert!(write(&format!("{dir}/{}.wav", i + 1), &samples, rate));
+            }
+            let mut sound = vec![0.0; RATE as usize / 2];
+            sound.extend(LinearResampler::create(rate, RATE).unwrap().resample(&samples, true));
+            sound.extend([0.0; RATE as usize / 2]);
+            let heard = whisper.transcribe(&sound);
+            println!("{made:4}ms for {seconds:.1}s: {text} -> {heard}");
+            assert!(seconds > 0.2 && seconds < 1.5 + text.len() as f32 / 8.0 && samples.iter().any(|s| s.abs() > 0.05));
         }
         voice.prepare();
         let start = Instant::now();

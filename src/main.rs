@@ -57,10 +57,11 @@ fn llm() -> Result<Llm, String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => start(),
+        [] => start(false),
+        ["--muted"] => start(true),
         ["--look"] => look(),
         ["--text", task] => typed(task),
-        _ => Err("Usage: dexter [--text \"request\" | --look]".into()),
+        _ => Err("Usage: dexter [--text \"request\" | --look | --muted]".into()),
     };
     if let Err(e) = result {
         eprintln!("{e}");
@@ -486,9 +487,10 @@ fn same_service(a: &str, b: &str) -> bool {
 }
 
 /// The pill needs the main thread, so the listening happens on another one.
-fn start() -> Result<(), String> {
+fn start(muted: bool) -> Result<(), String> {
     check_access()?;
     let control = Arc::new(Control::default());
+    control.paused.store(muted, Ordering::SeqCst);
     let buttons = control.clone();
     std::thread::spawn(move || {
         if let Err(e) = listen(&control) {
@@ -528,6 +530,14 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
         let key = setting("DEX_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
         Arc::new(Online { key: key.unwrap_or_default(), url })
     });
+    // Started muted: the microphone is not opened before the user wants it.
+    if control.paused.load(Ordering::SeqCst) {
+        println!("Not listening.");
+        overlay::show(resting(true));
+        while control.paused.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     let mut echo_free = true;
     let mut mic = open_mic(echo_free, &voice)?;
     println!("Listening. Say \"{}\" and what you want. Ctrl+C quits.", wake[0]);
