@@ -86,7 +86,10 @@ impl Private {
 
     /// The text has a real value that was seen before, also without the words around it.
     pub fn holds(&self, text: &str) -> bool {
-        self.found.iter().any(|(_, value)| text.contains(value.as_str()))
+        let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
+        let all = digits(text);
+        // Phone and card numbers may be written with other signs in between.
+        self.found.iter().any(|(_, value)| text.contains(value.as_str()) || Some(digits(value)).is_some_and(|d| d.len() > 6 && all.contains(&d)))
     }
 
     /// The same for what must never be typed without a yes.

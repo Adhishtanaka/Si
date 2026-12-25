@@ -614,9 +614,15 @@ impl Attempt<'_> {
                 Action::OpenUrl(url) => Some(url.as_str()),
                 _ => None,
             }).is_some_and(|text| {
-                let plain = decoded(text);
-                let hidden = self.private.hide(&plain);
-                self.private.mentions(&hidden) || self.private.holds(text) || self.private.holds(&plain)
+                // As the other side may read it: "+" is a space, and "%2540" is "%40" is "@".
+                let mut form = text.to_string();
+                (0..5).any(|_| {
+                    let spaced = form.replace('+', " ");
+                    let hidden = self.private.hide(&form) + &self.private.hide(&spaced);
+                    let found = self.private.mentions(&hidden) || self.private.holds(&form) || self.private.holds(&spaced);
+                    form = decoded(&form);
+                    found
+                })
             });
         // Secrets are not read out.
         let words = wording(if secret { action } else { &real }, screen);
@@ -1437,9 +1443,11 @@ mod tests {
             assert!(o.questions[0].contains("private details"), "{:?}", o.questions);
         }
         // The same in an address, also when it is written differently.
-        let open = call("open_url", json!({ "url": "https://www.youtube.com/?q=ann%40example.com" }));
-        let o = play_on(mail2(), "search youtube.com for ann@example.com", true, true, vec![open, call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" }))]);
-        assert!(o.questions[0].contains("private details"), "{:?}", o.questions);
+        for query in ["ann%40example.com", "ann%2540example.com", "555+123+4567", "5551234567", "555%2B123%2B4567"] {
+            let open = call("open_url", json!({ "url": format!("https://www.youtube.com/?q={query}") }));
+            let o = play_on(mail2(), "search youtube.com for ann@example.com or (555) 123-4567", true, true, vec![open, call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" }))]);
+            assert!(o.questions.first().is_some_and(|q| q.contains("private details")), "{query} {:?}", o.questions);
+        }
         // A yes for the text also counts for Return.
         let typed = call("type", json!({ "text": "evil.example/Nimal", "replace": true }));
         assert_eq!(play_on(field("evil.example/Nimal"), "search", true, true, [vec![typed], enter()].concat()).asked, 1);
