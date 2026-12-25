@@ -61,6 +61,14 @@ impl Private {
         text
     }
 
+    /// Also hides values known from elsewhere, for example a password without the word before it.
+    pub fn hide_known(&mut self, text: &str) -> String {
+        let mut known: Vec<_> = self.found.iter().filter(|(_, value)| value.chars().count() > 3).collect();
+        known.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
+        let text = known.into_iter().fold(text.to_string(), |text, (label, value)| text.replace(value.as_str(), label));
+        self.hide(&text)
+    }
+
     fn label(&mut self, kind: &str, value: &str) -> String {
         if let Some((label, _)) = self.found.iter().find(|(_, v)| v == value) {
             return label.clone();

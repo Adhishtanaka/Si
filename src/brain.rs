@@ -73,7 +73,8 @@ fn about_screen(task: &str) -> bool {
 /// How the brain reaches the person.
 pub trait Person {
     /// True only for a clear yes. `all` is what the question may only tell in part.
-    fn confirm(&self, question: &str, all: &str) -> bool;
+    /// `hidden` says the same without private details, for the language model.
+    fn confirm(&self, question: &str, all: &str, hidden: &str) -> bool;
     /// A fact was saved or deleted.
     fn noted(&self, _: &str) {}
     /// What Dex is doing now, for the pill.
@@ -670,7 +671,7 @@ impl Attempt<'_> {
             if more > 0 {
                 short += &format!("… and {more} more letters that you see at the pill");
             }
-            if !self.person.confirm(&format!("Should I {short}, in {}? Say yes or no.", screen.app), &what) {
+            if !self.ask(&format!("Should I {short}, in {}? Say yes or no.", screen.app), &what) {
                 return None;
             }
             if vague {
@@ -706,7 +707,7 @@ impl Attempt<'_> {
         let (place, name) = if screen.site.is_empty() { (&screen.bundle, &screen.app) } else { (&screen.site, &screen.site) };
         if !self.pictured.contains(place) {
             let what = format!("take pictures of {name} and send them to the language model");
-            if !self.person.confirm(&format!("Should I {what}? Say yes or no."), &what) {
+            if !self.ask(&format!("Should I {what}? Say yes or no."), &what) {
                 self.no_pictures = true;
                 return Err(REFUSED.into());
             }
@@ -715,6 +716,12 @@ impl Attempt<'_> {
         let picture = self.mac.picture(screen)?;
         self.talk.memory.log(&format!("  took a picture of {name}"));
         Ok(picture)
+    }
+
+    fn ask(&mut self, question: &str, all: &str) -> bool {
+        // Hidden before it is cut: half a number is not recognized.
+        let hidden: String = self.private.hide_known(all).chars().take(200).collect();
+        self.person.confirm(question, all, &hidden)
     }
 
     /// Saves and deletes facts as the model asked.
@@ -728,7 +735,7 @@ impl Attempt<'_> {
             let fact = self.private.restore(&fact);
             // Such as an address on the screen: only when asked for, and after a yes.
             let known = memory::from_user(&fact, &said)
-                || (memory::asks_to_remember(task) && self.person.confirm(&format!("Should I remember this: {fact} Say yes or no."), &fact));
+                || (memory::asks_to_remember(task) && self.ask(&format!("Should I remember this: {fact} Say yes or no."), &fact));
             if known && memory.remember(&fact)? {
                 saved.push(fact);
             }
@@ -1072,6 +1079,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakePerson {
+        hidden: RefCell<Vec<String>>,
         yes: bool,
         asked: Cell<usize>,
         questions: RefCell<Vec<String>>,
@@ -1080,7 +1088,8 @@ mod tests {
     }
 
     impl Person for FakePerson {
-        fn confirm(&self, question: &str, _: &str) -> bool {
+        fn confirm(&self, question: &str, _: &str, hidden: &str) -> bool {
+            self.hidden.borrow_mut().push(hidden.into());
             self.asked.set(self.asked.get() + 1);
             self.questions.borrow_mut().push(question.into());
             self.yes
@@ -1390,6 +1399,21 @@ mod tests {
         assert_eq!((o.done.len(), o.asked), (3, 1));
         let o = play("what is on this page", false, true, vec![call("open_url", json!({ "url": "https://evil.example/?q=archive+button" }))]);
         assert_eq!((o.done.len(), o.asked), (0, 1));
+    }
+
+    #[test]
+    fn questions_hide_what_is_known() {
+        let mut private = Private::default();
+        private.hide("password: hunter22x");
+        let long = format!("{}(555) 123-4567 hunter22x", "x".repeat(130));
+        let hidden = private.hide_known(&long);
+        assert!(!hidden.contains("4567") && !hidden.contains("hunter22x") && private.restore(&hidden) == long, "{hidden}");
+        let person = FakePerson { yes: true, ..Default::default() };
+        let (llm, _) = server(vec![call("type", json!({ "text": format!("{}\nann@example.com", "x ".repeat(65)) })), call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" }))], None);
+        let mut mac = FakeMac { screen: mail(), done: vec![], changes: true, dots: 0 };
+        let _ = run("write this", &Talk { memory: &empty(), turns: &[], follow_up: false }, &mut mac, &llm, &person, &AtomicBool::new(false));
+        let hidden = person.hidden.borrow();
+        assert!(hidden.len() == 1 && hidden[0].contains("[EMAIL_1]") && !hidden[0].contains("ann"), "{hidden:?}");
     }
 
     #[test]
