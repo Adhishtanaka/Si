@@ -630,10 +630,17 @@ impl Voice {
             extra: Some(HashMap::from([("seed".into(), serde_json::json!(7)), ("max_frames".into(), serde_json::json!(longest))])),
             ..Default::default()
         };
-        let audio = self.tts.lock().unwrap().generate_with_config(&format!("{lead}{text}"), &config, None::<fn(&[f32], f32) -> bool>)?;
+        let make = |text: &str| self.tts.lock().unwrap().generate_with_config(text, &config, None::<fn(&[f32], f32) -> bool>);
+        let audio = make(&format!("{lead}{text}"))?;
         let rate = audio.sample_rate();
-        let samples = if lead.is_empty() { audio.samples() } else { without_lead(audio.samples(), rate) };
-        Some((samples.to_vec(), rate))
+        if lead.is_empty() {
+            return Some((audio.samples().to_vec(), rate));
+        }
+        if let Some(samples) = without_lead(audio.samples(), rate) {
+            return Some((samples.to_vec(), rate));
+        }
+        // Never play the word: Dex could hear its own "Okay" as a yes to its question.
+        make(text).map(|audio| (audio.samples().to_vec(), rate))
     }
 
     /// Whether a sentence is only Dex itself, heard through the microphone.
@@ -712,19 +719,19 @@ impl Voice {
 /// The first sound of each piece comes out as a noise, so a word goes first and is cut off.
 const LEAD: &str = "Okay... ";
 
-/// The sound after the first word. When the pause can't be found the word stays, which does no harm.
-fn without_lead(samples: &[f32], rate: i32) -> &[f32] {
+/// The sound after the first word; None when the pause can't be found.
+fn without_lead(samples: &[f32], rate: i32) -> Option<&[f32]> {
     let step = rate as usize / 100;
     let mut quiet = 0;
     for (i, part) in samples.chunks(step).enumerate().take(130) {
         let silent = part.iter().all(|s| s.abs() < 0.013);
         // The short gap before the "k" comes earlier.
         if !silent && quiet >= 5 && i > 28 {
-            return &samples[(i - 2) * step..];
+            return Some(&samples[(i - 2) * step..]);
         }
         quiet = if silent && i > 25 { quiet + 1 } else { 0 };
     }
-    samples
+    None
 }
 
 /// "Done. I opened Mail." as two parts. A prepared reply stays in one piece.
@@ -1076,10 +1083,10 @@ mod tests {
         let sound = |parts: &[(f32, usize)]| parts.iter().flat_map(|(level, ms)| vec![*level; ms * 24]).collect::<Vec<f32>>();
         let lead = [(0.3, 60), (0.01, 70), (0.2, 200), (0.0, 80)];
         let all = sound(&[&lead[..], &[(0.1, 500)]].concat());
-        assert_eq!(without_lead(&all, 24_000).len(), 520 * 24);
-        // No pause: nothing is lost.
+        assert_eq!(without_lead(&all, 24_000).unwrap().len(), 520 * 24);
+        // No pause: the word can't be cut off.
         let all = sound(&[(0.3, 900)]);
-        assert_eq!(without_lead(&all, 24_000).len(), all.len());
+        assert!(without_lead(&all, 24_000).is_none());
     }
 
     #[test]
