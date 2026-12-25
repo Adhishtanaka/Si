@@ -55,6 +55,15 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// Only what is in front and highlighted, for requests that are not about the screen.
+    pub fn brief(&self) -> String {
+        let mut out = format!("App: {}\nWindow: {}\n", self.app, self.title);
+        if !self.selected.is_empty() {
+            out += &format!("Selected text: {:?}\n", tidy(&self.selected, 300));
+        }
+        out
+    }
+
     pub fn describe(&self) -> String {
         let mut out = format!("App: {}\nWindow: {}\n", self.app, self.title);
         if self.dialog {
