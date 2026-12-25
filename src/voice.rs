@@ -619,8 +619,8 @@ impl Voice {
         if let Some(sound) = self.prepared.lock().unwrap().get(text) {
             return Some(sound.clone());
         }
-        // 6 is Michael, a male American voice.
-        let config = GenerationConfig { speed: 1.1, sid: 6, ..Default::default() };
+        // 2 is Nicole. The others: 0 default, 1 Bella, 3 Sarah, 4 Sky, 5 Adam, 6 Michael, 7 Emma, 8 Isabella, 9 George, 10 Lewis.
+        let config = GenerationConfig { speed: 1.1, sid: 2, ..Default::default() };
         let audio = self.tts.lock().unwrap().generate_with_config(
             &text.replace('’', "'"),
             &config,
