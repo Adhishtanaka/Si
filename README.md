@@ -30,7 +30,8 @@ The model must support tool calling. Turn on **Accessibility** and **Microphone*
 | "Thanks", "goodbye" | Ends the conversation; Dex waits for "Hey Dex" again |
 | "Stop" | Ends the running request, also while Dex talks |
 | "Yes" / "No" | Answers a question; no answer within 8 seconds means no |
-| "Hey Dex, stop listening" or "mute" | Closes the microphone; click the pill to open it again |
+| "Use the blue one" as the answer | Corrects the step, and Dex goes on with the same task |
+| "Mute", "turn off your mic", "stop listening" | Closes the microphone; click the pill to open it again |
 | "Hey Dex, quit" | Closes Dex |
 
 **Moving the mouse** while Dex works also stops it. What is already done stays done.

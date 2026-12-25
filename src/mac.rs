@@ -537,9 +537,9 @@ pub struct Mac {
 /// the one it replaces has ended.
 static SWITCHED: LazyLock<Mutex<HashMap<i32, (usize, &'static str)>>> = LazyLock::new(Mutex::default);
 
-fn switch(pid: i32, flag: &str, on: bool) -> bool {
+fn switch(pid: i32, flag: &str, on: bool) -> AXError {
     let app = unsafe { AXUIElement::new_application(pid) };
-    unsafe { app.set_attribute_value(&CFString::from_str(flag), CFBoolean::new(on)) == AXError::Success }
+    unsafe { app.set_attribute_value(&CFString::from_str(flag), CFBoolean::new(on)) }
 }
 
 /// Before the program ends in the middle of a task.
@@ -621,11 +621,19 @@ impl Desktop for Mac {
         {
             let mut switched = SWITCHED.lock().unwrap();
             let was_on = !switched.contains_key(&front.pid) && truth(get(&app, flag).as_ref()) == Some(true);
-            if was_on || !switch(front.pid, flag, true) {
-                if was_on {
-                    self.pages.insert(front.pid);
+            let error = if was_on { AXError::Success } else { switch(front.pid, flag, true) };
+            if error == AXError::AttributeUnsupported && !chromium {
+                // An app without web pages.
+                self.pages.remove(&front.pid);
+                return Ok(screen);
+            }
+            if was_on || error != AXError::Success {
+                // There may be a page that could not be read.
+                self.pages.insert(front.pid);
+                if !was_on {
+                    self.asked.remove(&front.pid); // the next look tries again
                 }
-                return Ok(Screen { cut: screen.cut || was_on, ..screen });
+                return Ok(Screen { cut: true, ..screen });
             }
             self.pages.insert(front.pid);
             switched.entry(front.pid).or_insert((0, flag)).0 += 1;

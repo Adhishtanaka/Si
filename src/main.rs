@@ -123,7 +123,7 @@ fn typed(task: &str) -> Result<(), String> {
 struct Control {
     job: Mutex<Option<Job>>,
     /// Set while a question waits for its answer.
-    question: Mutex<Option<Sender<bool>>>,
+    question: Mutex<Option<(String, Sender<bool>)>>,
     /// Set to end the spoken question once it is answered.
     answered: AtomicBool,
     paused: AtomicBool,
@@ -161,6 +161,13 @@ impl Conversation {
         (before, self.count)
     }
 
+    /// The user answered a question with something else, so the task goes on with that.
+    fn asked(&mut self, question: &str) {
+        if let Some(turn) = self.turns.last_mut() {
+            turn.2 = format!("{}: {question} The user answered with what comes next.)", brain::ASKED);
+        }
+    }
+
     /// Without an answer the words were not for Dex.
     fn answer(&mut self, number: usize, answer: &str) {
         self.last = Some(Instant::now());
@@ -169,6 +176,30 @@ impl Conversation {
         } else if let Some(turn) = self.turns.iter_mut().find(|(n, ..)| *n == number) {
             turn.2 = answer.chars().take(Self::MAX_LETTERS).collect();
         }
+    }
+}
+
+/// What was said while a question waits.
+#[derive(Debug, PartialEq)]
+enum Reply {
+    Yes,
+    No,
+    Noise,
+    /// Something else, such as "use the other one".
+    Other,
+}
+
+fn reply(said: &str) -> Reply {
+    if voice::is_yes(said) {
+        Reply::Yes
+    } else if voice::is_pause(said) || voice::is_quit(said) {
+        Reply::Other
+    } else if voice::is_bye(said) || (voice::is_no(said) && said.split_whitespace().count() < 3) {
+        Reply::No
+    } else if voice::is_go_on(said, true) {
+        Reply::Noise
+    } else {
+        Reply::Other
     }
 }
 
@@ -201,7 +232,7 @@ impl Control {
 
     /// Answers the open question. False when there is none.
     fn answer(&self, yes: bool) -> bool {
-        let Some(question) = self.question.lock().unwrap().take() else { return false };
+        let Some((_, question)) = self.question.lock().unwrap().take() else { return false };
         self.answered.store(true, Ordering::SeqCst);
         question.send(yes).is_ok()
     }
@@ -307,7 +338,7 @@ impl Person for Speaker {
     fn confirm(&self, question: &str, all: &str) -> bool {
         let (tx, answer) = channel();
         self.control.answered.store(false, Ordering::SeqCst);
-        *self.control.question.lock().unwrap() = Some(tx);
+        *self.control.question.lock().unwrap() = Some((question.trim_end_matches(" Say yes or no.").into(), tx));
         self.view(View { tip: all.into(), ..View::new(Mood::Ask, question.trim_end_matches(" Say yes or no.")) });
         // A stop just before this found no question to answer.
         if !self.cancel.load(Ordering::SeqCst) {
@@ -615,14 +646,27 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             let request = command.as_deref().unwrap_or(&text);
             let something = request.chars().any(char::is_alphanumeric);
 
-            // "Hey Dex, ..." with something else than an answer is a new request.
-            let new_request = command.is_some() && something && !voice::is_yes(request) && !voice::is_no(request);
-            if !new_request && control.answer(voice::is_yes(request)) {
-                println!("You: {text}");
-                continue;
+            let asked = control.question.lock().unwrap().as_ref().map(|(text, _)| text.clone());
+            let mut corrects = false;
+            if let Some(question) = asked {
+                match reply(request) {
+                    Reply::Noise if command.is_none() => {
+                        control.settle();
+                        continue; // the question stays
+                    }
+                    Reply::Other if something => {
+                        corrects = true;
+                        control.conversation.lock().unwrap().asked(&question);
+                    }
+                    answer => {
+                        println!("You: {text}");
+                        control.answer(answer == Reply::Yes);
+                        continue;
+                    }
+                }
             }
             let follow_up = command.is_none() && awake_until.is_none();
-            if follow_up {
+            if follow_up && !corrects {
                 let open = control.open_until.lock().unwrap().is_some_and(|t| began < t) && !running;
                 // "Uh-huh" is an answer only when Dex asked something.
                 let go_on = voice::is_go_on(request, answering) && !voice::is_bye(request) && !voice.last_reply_asks();
@@ -704,6 +748,20 @@ mod tests {
         assert_eq!(before.last().unwrap().1, "(stopped by the user)");
         talk.answer(old, "late");
         assert_eq!(talk.turns.last().unwrap().1, "new");
+    }
+
+    #[test]
+    fn answers_and_corrections() {
+        for (said, expected) in [
+            ("Yes.", Reply::Yes), ("Okay", Reply::Yes), ("No.", Reply::No), ("No thanks", Reply::No), ("Hmm", Reply::Noise),
+            ("Use Macintosh.", Reply::Other), ("No, use the other one", Reply::Other), ("Mute", Reply::Other), ("yes but the blue one", Reply::Other),
+        ] {
+            assert_eq!(reply(said), expected, "{said}");
+        }
+        let mut talk = Conversation::default();
+        talk.begin("change the wallpaper");
+        talk.asked("Should I click Tahoe Day?");
+        assert!(talk.begin("use Macintosh").0[0].1.starts_with(brain::ASKED));
     }
 
     #[test]

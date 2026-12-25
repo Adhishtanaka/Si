@@ -84,6 +84,11 @@ impl Private {
         self.found.iter().any(|(label, _)| text.contains(label))
     }
 
+    /// The text has a real value that was seen before, also without the words around it.
+    pub fn holds(&self, text: &str) -> bool {
+        self.found.iter().any(|(_, value)| text.contains(value.as_str()))
+    }
+
     /// The same for what must never be typed without a yes.
     pub fn mentions_secret(&self, text: &str) -> bool {
         self.found.iter().any(|(label, _)| ["[KEY", "[SECRET", "[CARD"].iter().any(|k| label.starts_with(k)) && text.contains(label))

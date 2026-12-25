@@ -89,10 +89,13 @@ pub fn is_stop(text: &str) -> bool {
         && said.iter().all(|w| STOP.contains(w) || AROUND.contains(w))
 }
 
-/// "Stop listening": closes the microphone.
+/// "Mute", "turn off your mic", "close listening": closes the microphone.
 pub fn is_pause(text: &str) -> bool {
-    let said = plain(text).join(" ");
-    ["mute", "mute yourself", "stop listening", "pause listening", "go to sleep", "stop listening please", "please stop listening"].contains(&said.as_str())
+    const FILLERS: [&str; 16] = ["please", "can", "could", "you", "your", "the", "my", "now", "just", "okay", "ok", "dex", "to", "me", "yourself", "hey"];
+    const CLOSE: [&str; 10] = ["mute", "close", "stop", "pause", "turn off", "switch off", "shut off", "disable", "cut", "end"];
+    let said: Vec<String> = plain(text).into_iter().filter(|w| !FILLERS.contains(&w.as_str())).map(|w| if ["mike", "microphone", "mics"].contains(&w.as_str()) { "mic".into() } else { w }).collect();
+    let said = said.join(" ").replace("turn mic off", "turn off mic").replace("switch mic off", "switch off mic");
+    ["mute", "go sleep", "mic off"].contains(&said.as_str()) || said.rsplit_once(' ').is_some_and(|(verb, what)| CLOSE.contains(&verb) && ["mic", "listening"].contains(&what))
 }
 
 pub fn is_quit(text: &str) -> bool {
@@ -958,7 +961,13 @@ mod tests {
 
     #[test]
     fn local_commands() {
-        assert!(is_pause("Mute.") && !is_pause("mute the music") && is_pause("Stop listening.") && is_pause("go to sleep") && !is_stop("Stop listening."));
+        for t in ["Mute.", "Mute your mike", "Can you mute your microphone, please?", "close listening", "Close the mic", "Turn off your microphone.", "turn the mic off", "Dex, mute yourself"] {
+            assert!(is_pause(t), "{t}");
+        }
+        for t in ["mute the music", "close the window", "turn off the light", "turn on the mic", "stop", "close"] {
+            assert!(!is_pause(t), "{t}");
+        }
+        assert!( is_pause("Stop listening.") && is_pause("go to sleep") && !is_stop("Stop listening."));
         assert!(!is_pause("stop listening to music") && !is_pause("stop"));
         assert!(is_bye("Goodbye.") && is_bye("Thank you!") && !is_bye("thank Ann") && is_quit("quit") && !is_quit("quit Safari"));
         assert!(is_unfinished("Open the.") && is_unfinished("search for cats and"));

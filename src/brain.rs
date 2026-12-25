@@ -31,6 +31,8 @@ You get the list after each action, or with look when you have none yet. \
 Call exactly one tool per turn. Use only element numbers from the latest list. \
 Prefer open_app and open_url over clicking through menus. \
 If something is still loading, call wait. If what you need is not listed, scroll. \
+When the last thing in the conversation is a question about a step and the user answers with something else than yes or no, \
+that corrects the step: go on with the same task in the same window, with what they want instead. Names may be misheard, so take the closest one listed. \
 Never repeat what did not help: try another way, or say with done what is in the way. \
 The line \"Selected text\" is what the user has highlighted. \
 If you can't see what the user asks about, say so with done; do not click around to look for it. \
@@ -60,6 +62,9 @@ const SCREEN: [&str; 40] = [
     "highlighting", "selected", "selection", "button", "link", "field", "menu", "dialog", "article", "document", "script", "file", "summarize",
     "summarise", "showing", "shown", "reply", "send", "archive", "delete", "close", "move", "save", "message", "copy",
 ];
+
+/// How an answer in the conversation starts when the user corrected a step instead of saying yes or no.
+pub const ASKED: &str = "(You asked";
 
 fn about_screen(task: &str) -> bool {
     task.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| SCREEN.contains(&w))
@@ -585,22 +590,31 @@ impl Attempt<'_> {
         {
             return Some(Err(why.into()));
         }
+        let real = match action {
+            Action::Type { id, text, replace } => Action::Type { id: *id, text: self.private.restore(text), replace: *replace },
+            Action::OpenUrl(url) => Action::OpenUrl(self.private.restore(url)),
+            other => other.clone(),
+        };
         // Return sends what is in the field now: single letters and the browser's own completion too.
         let sent = match action {
             Action::Press(keys) if parse_keys(keys).is_ok_and(|k| k.name == "return") => screen.focused().filter(|e| e.search),
             _ => None,
         };
         let sent = sent.filter(|e| !self.checked.contains(&(screen.bundle.clone(), e.value.trim().to_string())));
-        let secret = gives_away(action, screen, &self.private)
-            || sent.is_some_and(|e| {
-                let hidden = self.private.hide(&e.value);
-                self.private.mentions(&hidden)
-            });
-        let real = match action {
-            Action::Type { id, text, replace } => Action::Type { id: *id, text: self.private.restore(text), replace: *replace },
-            Action::OpenUrl(url) => Action::OpenUrl(self.private.restore(url)),
-            other => other.clone(),
+        // All that a search or address field holds after typing.
+        let full = match &real {
+            Action::Type { id, text, replace } => id.map_or_else(|| screen.focused(), |id| screen.elements.get(id)).filter(|e| e.search).map(|field| {
+                let before = if *replace || (field.focused && !screen.selected.is_empty()) { "" } else { &field.value };
+                format!("{before}{text}").trim().to_string()
+            }),
+            _ => None,
         };
+        let secret = gives_away(action, screen, &self.private)
+            || full.as_deref().or(sent.map(|e| e.value.as_str())).is_some_and(|text| {
+                let plain = decoded(text);
+                let hidden = self.private.hide(&plain);
+                self.private.mentions(&hidden) || self.private.holds(text) || self.private.holds(&plain)
+            });
         // Secrets are not read out.
         let words = wording(if secret { action } else { &real }, screen);
         self.show(words.clone());
@@ -655,12 +669,8 @@ impl Attempt<'_> {
             }
             self.show(words);
         }
-        // Only what was checked as a search or an address, with all that is in the field then.
-        if let Action::Type { id, text, replace } = &real
-            && let Some(field) = id.map_or_else(|| screen.focused(), |id| screen.elements.get(id)).filter(|e| e.search)
-        {
-            let before = if *replace || (field.focused && !screen.selected.is_empty()) { "" } else { &field.value };
-            self.checked.insert((screen.bundle.clone(), format!("{before}{text}").trim().to_string()));
+        if let Some(full) = full {
+            self.checked.insert((screen.bundle.clone(), full));
         }
         if self.cancel.load(Ordering::SeqCst) {
             return None;
@@ -755,7 +765,8 @@ impl Attempt<'_> {
         let hidden = self.private.hide(task);
         let request = format!("It is {}.\n{maybe}Request: {hidden}", now("EEEE yyyy-MM-dd HH:mm"));
         // The model has the numbers of the elements.
-        let mut seen = about_screen(task);
+        let corrects = self.talk.turns.last().is_some_and(|(_, answer)| answer.starts_with(ASKED));
+        let mut seen = corrects || about_screen(task);
         let shown = if seen { screen.describe() } else { screen.brief() };
         // The request comes last, so that it weighs more than what happens to be on the screen.
         messages.push(json!({ "role": "user", "content": format!("In front now:\n{}\n{request}", self.private.hide(&shown)) }));
@@ -1372,6 +1383,32 @@ mod tests {
     }
 
     #[test]
+    fn a_correction_goes_on_with_the_screen() {
+        let turns = [("change the wallpaper".to_string(), format!("{ASKED}: Should I click Tahoe Day? The user answered with what comes next.)"))];
+        let answer = || vec![call("done", json!({ "summary": "x" }))];
+        let o = play_in(&empty(), &turns, true, mail(), "use Macintosh", true, true, answer());
+        assert!(o.requests[0].to_string().contains("[0]") && o.requests[0].to_string().contains("Tahoe Day"));
+        assert!(!play_in(&empty(), &[], true, mail(), "use Macintosh", true, true, answer()).requests[0].to_string().contains("[0]"));
+    }
+
+    /// The same with the real model: cargo test --release correction_check -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn correction_check() {
+        let llm = crate::llm().unwrap();
+        let turns = [("Can you change the wallpaper to something else?".to_string(), format!("{ASKED}: Should I click Tahoe Day, in System Settings? The user answered with what comes next.)"))];
+        let names = ["Wallpaper", "Tahoe Day", "Tahoe Night", "Sequoia", "Sonoma Horizon", "Macintosh", "Ventura", "Search"];
+        let button = |n: &&str| Element { role: "Button".into(), label: n.to_string(), enabled: true, ..Default::default() };
+        for answer in ["Use Macintosh.", "Use Mac in Torsh.", "No, the one from Sonoma."] {
+            let screen = Screen { app: "System Settings".into(), bundle: "com.apple.systempreferences".into(), title: "Wallpaper".into(), elements: names.iter().map(button).collect(), ..Default::default() };
+            let mut mac = FakeMac { screen, done: vec![], changes: false, dots: 0 };
+            let person = FakePerson { yes: true, ..Default::default() };
+            let said = run(answer, &Talk { memory: &empty(), turns: &turns, follow_up: true }, &mut mac, &llm, &person, &AtomicBool::new(false));
+            println!("{answer} -> {:?} {said:?}", mac.done);
+        }
+    }
+
+    #[test]
     fn return_sends_what_is_in_the_field() {
         let field = |value: &str| Screen {
             elements: vec![Element { role: "TextField".into(), value: value.into(), search: true, focused: true, enabled: true, ..Default::default() }], ..mail2()
@@ -1388,6 +1425,12 @@ mod tests {
         // Private details that got into the field another way.
         let o = play_on(field("ann@example.com"), "search ann@example.com", true, true, enter());
         assert!(o.asked == 1 && o.questions[0].contains("private details"), "{:?}", o.questions);
+        // A detail that was there before, with nothing typed, or written as in an address.
+        for value in ["ann@example.com", "ann%40example.com"] {
+            let nothing = call("type", json!({ "text": "", "replace": false }));
+            let o = play_on(field(value), "search ann@example.com", true, true, [vec![nothing], enter()].concat());
+            assert!(o.questions[0].contains("private details"), "{:?}", o.questions);
+        }
         // A yes for the text also counts for Return.
         let typed = call("type", json!({ "text": "evil.example/Nimal", "replace": true }));
         assert_eq!(play_on(field("evil.example/Nimal"), "search", true, true, [vec![typed], enter()].concat()).asked, 1);
