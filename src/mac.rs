@@ -173,7 +173,8 @@ const NO_PICTURE: [&str; 29] = [
 
 pub fn too_private(screen: &Screen) -> bool {
     let front = format!("{} {} {} {}", screen.app, screen.bundle, screen.title, screen.site).to_lowercase();
-    screen.elements.iter().any(|e| e.secure) || NO_PICTURE.iter().any(|p| front.contains(p))
+    // What was not read may be a password field.
+    screen.cut || screen.elements.iter().any(|e| e.secure) || NO_PICTURE.iter().any(|p| front.contains(p))
 }
 
 /// What the brain needs from a computer. Tests use a fake one.
@@ -743,7 +744,7 @@ impl Desktop for Mac {
 
     fn picture(&mut self, screen: &Screen) -> Result<Picture, String> {
         if too_private(screen) {
-            return Err("No picture is taken of mail, messages, banks or passwords. Work with the list of elements.".into());
+            return Err("No picture is taken of mail, messages, banks, passwords, or a window too full to check. Work with the list of elements.".into());
         }
         if !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess();
@@ -1187,6 +1188,7 @@ mod tests {
         }
         let login = Screen { elements: vec![Element { secure: true, ..Default::default() }], ..front("Safari", "Game", "") };
         assert!(too_private(&login));
+        assert!(too_private(&Screen { cut: true, ..front("Safari", "Game", "") }));
         assert!(Picture::fake(9).looks_like(&Picture::fake(12)) && !Picture::fake(9).looks_like(&Picture::fake(90)));
     }
 

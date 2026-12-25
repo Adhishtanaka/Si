@@ -92,7 +92,7 @@ pub fn is_stop(text: &str) -> bool {
 /// "Stop listening": closes the microphone.
 pub fn is_pause(text: &str) -> bool {
     let said = plain(text).join(" ");
-    ["stop listening", "pause listening", "go to sleep", "stop listening please", "please stop listening"].contains(&said.as_str())
+    ["mute", "mute yourself", "stop listening", "pause listening", "go to sleep", "stop listening please", "please stop listening"].contains(&said.as_str())
 }
 
 pub fn is_quit(text: &str) -> bool {
@@ -958,7 +958,7 @@ mod tests {
 
     #[test]
     fn local_commands() {
-        assert!(is_pause("Stop listening.") && is_pause("go to sleep") && !is_stop("Stop listening."));
+        assert!(is_pause("Mute.") && !is_pause("mute the music") && is_pause("Stop listening.") && is_pause("go to sleep") && !is_stop("Stop listening."));
         assert!(!is_pause("stop listening to music") && !is_pause("stop"));
         assert!(is_bye("Goodbye.") && is_bye("Thank you!") && !is_bye("thank Ann") && is_quit("quit") && !is_quit("quit Safari"));
         assert!(is_unfinished("Open the.") && is_unfinished("search for cats and"));

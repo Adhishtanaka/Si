@@ -100,18 +100,30 @@ pub fn not_for_me() {
 }
 
 /// Moves Dex's tag to a place on the screen, measured from the top left, and shows it
-/// there before Dex acts. Takes 0.15 seconds.
+/// there before Dex acts. Takes 0.15 to 0.3 seconds, also with "Reduce motion": the user wants
+/// to see where it goes.
 pub fn point_at(at: CGPoint, what: &str) {
     if ON_PRESS.get().is_none() {
         return;
     }
     let what: String = what.chars().take(40).collect();
-    with_pill(move |p| p.tag.aim(at, &format!("Dex · {}", what.trim())));
-    let steps = if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() { 1 } else { 9 };
-    for step in 1..=steps {
-        with_pill(move |p| p.tag.glide(f64::from(step) / f64::from(steps)));
-        std::thread::sleep(Duration::from_millis(150 / steps as u64));
+    let mut way = 0.0;
+    DispatchQueue::main().exec_sync(|| {
+        way = PILL.with_borrow_mut(|p| p.as_mut().map_or(0.0, |p| p.tag.aim(at, &format!("Dex · {}", what.trim()))));
+    });
+    let time = glide_time(way);
+    let start = Instant::now();
+    while start.elapsed() < time {
+        let part = start.elapsed().as_secs_f64() / time.as_secs_f64();
+        with_pill(move |p| p.tag.glide(part));
+        std::thread::sleep(Duration::from_millis(16));
     }
+    with_pill(|p| p.tag.glide(1.0));
+}
+
+/// Nothing when the tag is there already, so that games stay fast.
+fn glide_time(way: f64) -> Duration {
+    if way < 2.0 { Duration::ZERO } else { Duration::from_millis((150.0 + way / 5.0).min(300.0) as u64) }
 }
 
 /// While this lives, clicks go through the pill to what lies under it.
@@ -241,6 +253,7 @@ struct Tag {
     label: Retained<NSTextField>,
     from: NSPoint,
     to: NSPoint,
+    fading: bool,
 }
 
 impl Tag {
@@ -272,11 +285,11 @@ impl Tag {
         label.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold })));
         label.setTextColor(Some(&NSColor::whiteColor()));
         back.addSubview(&label);
-        Self { panel, ring, back, label, from: NSPoint::ZERO, to: NSPoint::ZERO }
+        Self { panel, ring, back, label, from: NSPoint::ZERO, to: NSPoint::ZERO, fading: false }
     }
 
-    /// Sets the text and the goal. `at` counts from the top left of the first screen.
-    fn aim(&mut self, at: CGPoint, text: &str) {
+    /// Sets the text and the goal, and returns how far it is. `at` counts from the top left of the first screen.
+    fn aim(&mut self, at: CGPoint, text: &str) -> f64 {
         let mtm = MainThreadMarker::from(&*self.panel);
         self.label.setStringValue(&NSString::from_str(text));
         self.label.sizeToFit();
@@ -284,7 +297,7 @@ impl Tag {
         let width = words.width + 16.0;
         let size = NSSize::new(RING + width, RING + TAG);
         let screens = NSScreen::screens(mtm);
-        let Some(first) = screens.firstObject() else { return };
+        let Some(first) = screens.firstObject() else { return 0.0 };
         let point = NSPoint::new(at.x, first.frame().size.height - at.y);
         let right = screens
             .iter()
@@ -298,10 +311,18 @@ impl Tag {
         self.back.setFrame(NSRect::new(NSPoint::new(back_x, 0.0), NSSize::new(width, TAG)));
         self.label.setFrameOrigin(NSPoint::new(8.0, (TAG - words.height) / 2.0));
         self.to = NSPoint::new(point.x - ring_x - RING / 2.0, point.y - TAG - RING / 2.0);
-        // It starts where it was; the first time it is simply there.
-        self.from = if self.panel.isVisible() { self.panel.frame().origin } else { self.to };
+        // It starts where it was; the first time at the pointer.
+        self.from = if self.panel.isVisible() && !self.fading {
+            self.panel.frame().origin
+        } else {
+            let pointer = NSEvent::mouseLocation();
+            NSPoint::new(pointer.x - ring_x - RING / 2.0, pointer.y - TAG - RING / 2.0)
+        };
+        self.fading = false;
+        self.panel.setAlphaValue(1.0);
         self.panel.setFrame_display(NSRect::new(self.from, size), true);
         self.panel.orderFrontRegardless();
+        (self.to.x - self.from.x).hypot(self.to.y - self.from.y)
     }
 
     /// `part` of the way to the goal, slowing down at the end.
@@ -312,10 +333,28 @@ impl Tag {
     }
 }
 
+/// The task is over.
+fn fade_tag() {
+    std::thread::spawn(|| {
+        for step in (0..12).rev() {
+            with_pill(move |p| {
+                if p.tag.fading {
+                    p.tag.panel.setAlphaValue(f64::from(step) / 12.0);
+                    if step == 0 {
+                        p.tag.panel.orderOut(None);
+                        p.tag.fading = false;
+                    }
+                }
+            });
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+}
+
 /// The height of the pill's lower edge: above the Dock, and also clear of one that is hidden
 /// and slides in when the pointer comes near.
 fn lower_edge(screen: f64, visible: f64) -> f64 {
-    (visible + 24.0).max(screen + 100.0)
+    (visible + 24.0).max(screen + 76.0) // 76 points are about 1.5 cm
 }
 
 struct Pill {
@@ -433,8 +472,10 @@ impl Pill {
         self.view = view;
         self.since = Instant::now();
         let mood = self.view.mood;
-        if mood != Mood::Busy {
-            self.tag.panel.orderOut(None);
+        // The tag stays while Dex thinks, asks or listens in the middle of a task.
+        if !matches!(mood, Mood::Busy | Mood::Ask | Mood::Hearing) && self.tag.panel.isVisible() && !self.tag.fading {
+            self.tag.fading = true;
+            fade_tag();
         }
 
         self.label.setStringValue(&NSString::from_str(&self.view.text.replace('\n', " ")));
@@ -567,9 +608,14 @@ mod tests {
 
     #[test]
     fn stays_clear_of_the_dock() {
-        assert_eq!(lower_edge(0.0, 0.0), 100.0, "a hidden Dock");
+        assert_eq!(lower_edge(0.0, 0.0), 76.0, "a hidden Dock");
         assert_eq!(lower_edge(0.0, 90.0), 114.0, "a visible Dock");
-        assert_eq!(lower_edge(-900.0, -900.0), -800.0, "a screen below the first one");
+        assert_eq!(lower_edge(-900.0, -900.0), -824.0, "a screen below the first one");
+    }
+
+    #[test]
+    fn the_tag_is_quick() {
+        assert_eq!([0.0, 100.0, 5000.0].map(|way| glide_time(way).as_millis()), [0, 170, 300]);
     }
 
     #[test]
