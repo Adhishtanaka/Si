@@ -438,7 +438,10 @@ impl Walk<'_> {
             self.screen.cut = true;
             return;
         }
-        let Some(mut node) = read(element, self.names) else { return };
+        let Some(mut node) = read(element, self.names).or_else(|| read(element, self.names)) else {
+            self.screen.cut = true;
+            return;
+        };
         let visible = node.frame.is_some_and(|f| f.size.width > 0.0 && f.size.height > 0.0);
         // Scrolled away, with everything in it.
         if visible && !overlap(node.frame.unwrap(), self.screen.window) && node.role != "AXMenu" && node.role != "AXMenuItem" {
@@ -520,6 +523,8 @@ pub struct Mac {
     /// The switches Dex turned on for that, to turn off at the end: apps may
     /// look or behave differently while they are on.
     switched: Vec<i32>,
+    /// Apps that show web pages.
+    pages: HashSet<i32>,
     /// The place that was checked last, and what was there.
     checked: Option<(Place, Spot)>,
     /// Where the window of the last picture is.
@@ -563,7 +568,7 @@ impl Mac {
         unsafe { AXUIElement::new_system_wide().set_messaging_timeout(AX_TIMEOUT) };
         let names: Vec<_> = ATTRIBUTES.iter().map(|n| CFString::from_str(n)).collect();
         let names = CFArray::from_retained_objects(&names);
-        Self { names: unsafe { CFRetained::cast_unchecked(names) }, asked: HashSet::new(), switched: Vec::new(), pictured: None, checked: None, cancel }
+        Self { names: unsafe { CFRetained::cast_unchecked(names) }, asked: HashSet::new(), switched: Vec::new(), pages: HashSet::new(), pictured: None, checked: None, cancel }
     }
 
     fn walk(&self, app: &AXUIElement, front: &Front) -> (Screen, bool) {
@@ -582,7 +587,11 @@ impl Mac {
             walk.screen.title = tidy(&text(get(&window, "AXTitle").as_ref()), 200);
             walk.screen.window = frame_of(&window).unwrap_or_default();
             walk.visit(&window, 0, "", false);
+        } else {
+            walk.screen.cut = true;
         }
+        // A browser window without a page: it could not be read.
+        walk.screen.cut |= !walk.web && self.pages.contains(&front.pid);
         walk.screen.selected = get(app, "AXFocusedUIElement")
             .and_then(|e| e.downcast::<AXUIElement>().ok())
             .map(|e| selected_text(&e))
@@ -595,22 +604,30 @@ impl Desktop for Mac {
     fn look(&mut self) -> Result<Screen, String> {
         let front = front()?;
         let app = unsafe { AXUIElement::new_application(front.pid) };
-        let (screen, web) = self.walk(&app, &front);
-        if web || !self.asked.insert(front.pid) {
-            return Ok(screen);
-        }
         // Chrome and Electron apps build the tree of their pages only on request.
         const CHROMIUM: [&str; 6] = [
             "com.google.Chrome", "org.chromium", "com.brave.Browser", "com.microsoft.edgemac",
             "company.thebrowser", "com.vivaldi",
         ];
-        let flag = if CHROMIUM.iter().any(|b| front.bundle.starts_with(b)) { "AXEnhancedUserInterface" } else { "AXManualAccessibility" };
+        let chromium = CHROMIUM.iter().any(|b| front.bundle.starts_with(b));
+        if chromium || front.bundle.starts_with("com.apple.Safari") {
+            self.pages.insert(front.pid);
+        }
+        let (screen, web) = self.walk(&app, &front);
+        if web || !self.asked.insert(front.pid) {
+            return Ok(screen);
+        }
+        let flag = if chromium { "AXEnhancedUserInterface" } else { "AXManualAccessibility" };
         {
             let mut switched = SWITCHED.lock().unwrap();
             let was_on = !switched.contains_key(&front.pid) && truth(get(&app, flag).as_ref()) == Some(true);
             if was_on || !switch(front.pid, flag, true) {
-                return Ok(screen);
+                if was_on {
+                    self.pages.insert(front.pid);
+                }
+                return Ok(Screen { cut: screen.cut || was_on, ..screen });
             }
+            self.pages.insert(front.pid);
             switched.entry(front.pid).or_insert((0, flag)).0 += 1;
         }
         self.switched.push(front.pid);

@@ -555,8 +555,8 @@ struct Attempt<'a> {
     /// Sites where the user agreed to clicks on buttons without a name.
     allowed: HashSet<String>,
     no_pictures: bool,
-    /// Typed texts that passed the check or got a yes.
-    checked: HashSet<String>,
+    /// App and content of search fields that passed the check or got a yes.
+    checked: HashSet<(String, String)>,
     /// Sites and apps where the user agreed to pictures.
     pictured: HashSet<String>,
     /// How much was put into addresses and searches that the user did not say.
@@ -585,7 +585,17 @@ impl Attempt<'_> {
         {
             return Some(Err(why.into()));
         }
-        let secret = gives_away(action, screen, &self.private);
+        // Return sends what is in the field now: single letters and the browser's own completion too.
+        let sent = match action {
+            Action::Press(keys) if parse_keys(keys).is_ok_and(|k| k.name == "return") => screen.focused().filter(|e| e.search),
+            _ => None,
+        };
+        let sent = sent.filter(|e| !self.checked.contains(&(screen.bundle.clone(), e.value.trim().to_string())));
+        let secret = gives_away(action, screen, &self.private)
+            || sent.is_some_and(|e| {
+                let hidden = self.private.hide(&e.value);
+                self.private.mentions(&hidden)
+            });
         let real = match action {
             Action::Type { id, text, replace } => Action::Type { id: *id, text: self.private.restore(text), replace: *replace },
             Action::OpenUrl(url) => Action::OpenUrl(self.private.restore(url)),
@@ -601,8 +611,7 @@ impl Attempt<'_> {
                 types(text, field, *replace, !screen.selected.is_empty(), &self.said)
             }
             Action::Press(keys) => match (parse_keys(keys).map(|k| k.name), screen.focused().filter(|e| e.search)) {
-                // Return sends what is in the field now: single letters and the browser's own completion too.
-                (Ok(name), Some(field)) if name == "return" && !self.checked.contains(field.value.trim()) => types(&field.value, Some(field), true, false, &self.said),
+                _ if sent.is_some() => types(&sent.unwrap().value, sent, true, false, &self.said),
                 (Ok(name), Some(_)) if name.trim_start_matches("shift+").chars().count() == 1 => Some(1),
                 _ => Some(0),
             },
@@ -646,8 +655,12 @@ impl Attempt<'_> {
             }
             self.show(words);
         }
-        if let Action::Type { text, .. } = &real {
-            self.checked.insert(text.trim().to_string());
+        // Only what was checked as a search or an address, with all that is in the field then.
+        if let Action::Type { id, text, replace } = &real
+            && let Some(field) = id.map_or_else(|| screen.focused(), |id| screen.elements.get(id)).filter(|e| e.search)
+        {
+            let before = if *replace || (field.focused && !screen.selected.is_empty()) { "" } else { &field.value };
+            self.checked.insert((screen.bundle.clone(), format!("{before}{text}").trim().to_string()));
         }
         if self.cancel.load(Ordering::SeqCst) {
             return None;
@@ -1367,6 +1380,14 @@ mod tests {
         for (value, asked) in [("evil.example/Nimal", 1), ("lofi music", 0), ("youtube.com", 0)] {
             assert_eq!(play_on(field(value), "search lofi music", true, true, enter()).asked, asked, "{value}");
         }
+        // The same text in a letter says nothing about the search field.
+        let mut both = field("evil.example/Nimal");
+        both.elements.push(Element { role: "TextArea".into(), enabled: true, ..Default::default() });
+        let letter = call("type", json!({ "id": 1, "text": "evil.example/Nimal", "replace": true }));
+        assert_eq!(play_on(both, "write this", true, true, [vec![letter], enter()].concat()).asked, 2);
+        // Private details that got into the field another way.
+        let o = play_on(field("ann@example.com"), "search ann@example.com", true, true, enter());
+        assert!(o.asked == 1 && o.questions[0].contains("private details"), "{:?}", o.questions);
         // A yes for the text also counts for Return.
         let typed = call("type", json!({ "text": "evil.example/Nimal", "replace": true }));
         assert_eq!(play_on(field("evil.example/Nimal"), "search", true, true, [vec![typed], enter()].concat()).asked, 1);
