@@ -5,6 +5,7 @@ mod mac;
 mod memory;
 mod overlay;
 mod private;
+mod search;
 mod voice;
 
 use brain::{Llm, Person};
@@ -97,8 +98,8 @@ impl Person for Keyboard {
     fn noted(&self, note: &str) {
         println!("{note}");
     }
-    fn confirm(&self, question: &str) -> bool {
-        print!("C: {question} ");
+    fn confirm(&self, question: &str, all: &str) -> bool {
+        print!("{all}\nC: {question} ");
         let _ = std::io::stdout().flush();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && voice::is_yes(&line)
@@ -303,11 +304,11 @@ impl Speaker {
 }
 
 impl Person for Speaker {
-    fn confirm(&self, question: &str) -> bool {
+    fn confirm(&self, question: &str, all: &str) -> bool {
         let (tx, answer) = channel();
         self.control.answered.store(false, Ordering::SeqCst);
         *self.control.question.lock().unwrap() = Some(tx);
-        self.view(View::new(Mood::Ask, question.trim_end_matches(" Say yes or no.")));
+        self.view(View { tip: all.into(), ..View::new(Mood::Ask, question.trim_end_matches(" Say yes or no.")) });
         // A stop just before this found no question to answer.
         if !self.cancel.load(Ordering::SeqCst) {
             self.voice.say(question, &self.control.answered);
@@ -361,11 +362,11 @@ fn working(p: &brain::Progress, request: &str) -> View {
 }
 
 /// Runs one spoken request from the sound to the reply.
-fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&str>, llm: &Llm, mut person: Speaker, follow_up: bool) {
+fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&Online>, llm: &Llm, mut person: Speaker, follow_up: bool) {
     person.view(View::new(Mood::Busy, "Understanding…"));
     // Only now is it certain that this was said to C.
-    let better = online.and_then(|url| {
-        voice::transcribe_online(url, &llm.key, audio)
+    let better = online.and_then(|service| {
+        voice::transcribe_online(&service.url, &service.key, audio)
             .map_err(|e| eprintln!("Online speech to text failed, using the local text: {e}"))
             .ok()
             // It sometimes takes accented English for another language and writes, say, Hindi.
@@ -443,6 +444,17 @@ fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&str>, llm: 
     person.view(View { tip: format!("{answer}\n{note}"), ..open(text, FOLLOW_UP) });
 }
 
+/// The speech to text service.
+struct Online {
+    url: String,
+    key: String,
+}
+
+fn same_service(a: &str, b: &str) -> bool {
+    let start = |url: &str| url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
+    a.starts_with("http") && start(a) == start(b)
+}
+
 /// The pill needs the main thread, so the listening happens on another one.
 fn start() -> Result<(), String> {
     check_access()?;
@@ -481,7 +493,11 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
         println!("No language model in .env yet: only instant commands such as \"open Safari\" will work.");
     }
     let llm = Arc::new(llm()?);
-    let online: Option<Arc<str>> = setting("C_ASR_URL").map(Into::into);
+    let online: Option<Arc<Online>> = setting("C_ASR_URL").map(|url| {
+        // The language model's key goes only to the service it belongs to.
+        let key = setting("C_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
+        Arc::new(Online { key: key.unwrap_or_default(), url })
+    });
     let mut echo_free = true;
     let mut mic = open_mic(echo_free, &voice)?;
     println!("Listening. Say \"{}\" and what you want. Ctrl+C quits.", wake[0]);
@@ -711,6 +727,14 @@ mod tests {
         let view = working(&p, "x");
         assert_eq!(view.text, "2/3 Search  🔒3");
         assert!(view.tip.contains("✓ Open Safari\n▸ Search\n○ Play"));
+    }
+
+    #[test]
+    fn key_stays_with_its_service() {
+        assert!(same_service("https://api.deepseek.com/v1/tools/asr", "https://api.deepseek.com"));
+        for other in ["http://api.deepseek.com/x", "https://api.deepseek.com.evil.example/x", "https://other/x"] {
+            assert!(!same_service(other, "https://api.deepseek.com"), "{other}");
+        }
     }
 
     #[test]
