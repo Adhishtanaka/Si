@@ -436,8 +436,10 @@ fn is_front_page(url: &str) -> bool {
 /// A certain page on a site that isn't well known, which the user did not say. The model invents
 /// such addresses, and they lead to other pages. The address of a search on a site is fine.
 fn is_made_up(url: &str, said: &str) -> bool {
-    let site = site_of(url).to_lowercase();
-    let path = url.split_once("://").map_or(url, |(_, rest)| rest)[site.len()..].trim_matches('/');
+    let host = site_of(url);
+    // Cut before lowercasing, which can change the length.
+    let path = url.split_once("://").map_or(url, |(_, rest)| rest)[host.len()..].trim_matches('/');
+    let site = host.to_lowercase();
     let known = KNOWN_SITES.iter().any(|k| site == *k || site.ends_with(&format!(".{k}")));
     !known && !path.is_empty() && !path.contains('?') && unsaid(&decoded(path), said) > 3
 }
@@ -705,8 +707,9 @@ impl Attempt<'_> {
         });
         // An address straight from the search can't carry anything away: the name of the site is
         // enough to hear, and one yes counts for all its pages. The same for a bare front page.
+        // With a "?" it can make the site do something, so all of it is read out.
         let site = match &real {
-            Action::OpenUrl(url) if !secret && (searched || is_front_page(url)) => format!("open {}", site_of(url)),
+            Action::OpenUrl(url) if !secret && ((searched && !url.contains('?')) || is_front_page(url)) => format!("open {}", site_of(url)),
             _ => String::new(),
         };
         let known = (vague && self.allowed.contains(&screen.site)) || (!site.is_empty() && self.allowed.contains(&site));
@@ -1364,6 +1367,7 @@ mod tests {
         for (url, made_up) in [
             ("https://www.gsmarena.com/apple_iphone_17e-review-2900.php", true), ("https://www.gsmarena.com", false), ("https://www.gsmarena.com/", false),
             ("https://en.wikipedia.org/wiki/Kandy", false), ("https://a.example/results?q=phones", false), ("https://a.example/news", false),
+            ("https://İİİ.example/é", false), ("https://ẞ.example", false),
         ] {
             assert_eq!(is_made_up(url, "open the review, and the news"), made_up, "{url}");
         }
