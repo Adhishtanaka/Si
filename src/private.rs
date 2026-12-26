@@ -87,23 +87,29 @@ impl Private {
         self.found.len()
     }
 
-    /// The text has a label that stands for a real value.
-    pub fn mentions(&self, text: &str) -> bool {
-        self.found.iter().any(|(label, _)| text.contains(label))
+    /// The text has a private detail, by its label or its value, that is not in the user's own words.
+    pub fn not_said(&self, text: &str, said: &str) -> bool {
+        self.found.iter().any(|(label, value)| (text.contains(label) || holds(text, value)) && !was_said(value, said))
     }
 
-    /// The text has a real value that was seen before, also without the words around it.
-    pub fn holds(&self, text: &str) -> bool {
-        let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
-        let all = digits(text);
-        // Phone and card numbers may be written with other signs in between.
-        self.found.iter().any(|(_, value)| text.contains(value.as_str()) || Some(digits(value)).is_some_and(|d| d.len() > 6 && all.contains(&d)))
+    /// The same for what must never be typed anywhere, and only by its label.
+    pub fn secret_not_said(&self, text: &str, said: &str) -> bool {
+        let secret = |label: &str| ["[KEY", "[SECRET", "[CARD"].iter().any(|k| label.starts_with(k));
+        self.found.iter().any(|(label, value)| secret(label) && text.contains(label) && !was_said(value, said))
     }
+}
 
-    /// The same for what must never be typed without a yes.
-    pub fn mentions_secret(&self, text: &str) -> bool {
-        self.found.iter().any(|(label, _)| ["[KEY", "[SECRET", "[CARD"].iter().any(|k| label.starts_with(k)) && text.contains(label))
-    }
+/// Phone and card numbers may be written with other signs in between.
+fn holds(text: &str, value: &str) -> bool {
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
+    let number = digits(value);
+    text.contains(value) || (number.len() > 6 && digits(text).contains(&number))
+}
+
+/// Also "ann at example dot com".
+fn was_said(value: &str, said: &str) -> bool {
+    let (value, said) = (value.to_lowercase(), said.to_lowercase());
+    holds(&said, &value) || holds(&said.replace(" at ", "@").replace(" dot ", "."), &value)
 }
 
 /// The Luhn check digit, which tells card numbers from other long numbers.
@@ -164,8 +170,8 @@ mod tests {
     fn knows_what_is_secret() {
         let mut private = Private::default();
         private.hide("a@b.co 4242424242424242");
-        assert!(private.mentions("to [EMAIL_1]") && !private.mentions("to [EMAIL_2]"));
-        assert!(private.mentions_secret("[CARD_1]") && !private.mentions_secret("[EMAIL_1]"));
+        assert!(private.not_said("to [EMAIL_1]", "") && !private.not_said("to [EMAIL_2]", ""));
+        assert!(private.secret_not_said("[CARD_1]", "") && !private.secret_not_said("[EMAIL_1]", ""));
         assert_eq!(private.count(), 2);
     }
 }

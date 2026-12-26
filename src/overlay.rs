@@ -1,4 +1,4 @@
-//! The pill: one line at the bottom of the screen that shows what Dex hears and does.
+//! The pill: one line at the bottom of the screen that shows what Si hears and does.
 
 use crate::voice::{HEARD, SPOKEN};
 use dispatch2::DispatchQueue;
@@ -19,7 +19,7 @@ const BAR: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mood {
-    /// Waiting for "Hey Dex".
+    /// Waiting for "Hey Si".
     Ready,
     /// The microphone is closed.
     Off,
@@ -91,7 +91,7 @@ pub fn hearing() {
     });
 }
 
-/// It was nothing for Dex.
+/// It was nothing for Si.
 pub fn not_for_me() {
     with_pill(|p| {
         if p.view.mood == Mood::Hearing {
@@ -100,8 +100,8 @@ pub fn not_for_me() {
     });
 }
 
-/// Moves Dex's tag to a place on the screen, measured from the top left, and shows it
-/// there before Dex acts. Takes 0.15 to 0.3 seconds, also with "Reduce motion": the user wants
+/// Moves Si's tag to a place on the screen, measured from the top left, and shows it
+/// there before Si acts. Takes 0.15 to 0.3 seconds, also with "Reduce motion": the user wants
 /// to see where it goes.
 pub fn point_at(at: CGPoint, what: &str) {
     if ON_PRESS.get().is_none() {
@@ -110,7 +110,7 @@ pub fn point_at(at: CGPoint, what: &str) {
     let what: String = what.chars().take(40).collect();
     let mut way = 0.0;
     DispatchQueue::main().exec_sync(|| {
-        way = PILL.with_borrow_mut(|p| p.as_mut().map_or(0.0, |p| p.tag.aim(at, &format!("Dex · {}", what.trim()))));
+        way = PILL.with_borrow_mut(|p| p.as_mut().map_or(0.0, |p| p.tag.aim(at, &format!("Si · {}", what.trim()))));
     });
     let time = glide_time(way);
     let start = Instant::now();
@@ -269,7 +269,7 @@ fn floating_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
 const RING: f64 = 22.0;
 const TAG: f64 = 22.0;
 
-/// The small sign that shows where Dex clicks and types: a ring with a label at its lower right.
+/// The small sign that shows where Si clicks and types: a ring with a label at its lower right.
 struct Tag {
     panel: Retained<NSPanel>,
     ring: Retained<NSView>,
@@ -480,20 +480,20 @@ impl Pill {
             menu.addItem(&item);
             item
         };
-        let listens = item("Listen for “Hey Dex”", sel!(pause:), "");
+        let listens = item("Listen for “Hey Si”", sel!(pause:), "");
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         item("Settings…", sel!(settings:), ",");
         item("Open memory", sel!(memory:), "");
         item("Open log", sel!(log:), "");
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        item("Quit Dexter", sel!(quit:), "q");
+        item("Quit Si", sel!(quit:), "q");
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         status.setMenu(Some(&menu));
         let icon = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../app/menubar.png")));
         if let (Some(button), Some(icon)) = (status.button(mtm), icon) {
             icon.setTemplate(true); // black or white, as the menu bar needs it
-            icon.setSize(NSSize::new(24.0, 11.0));
-            icon.setAccessibilityDescription(Some(ns_string!("Dexter")));
+            icon.setSize(NSSize::new(13.0, 11.0));
+            icon.setAccessibilityDescription(Some(ns_string!("Si")));
             button.setImage(Some(&icon));
         }
         unsafe {
@@ -515,7 +515,7 @@ impl Pill {
         self.view = view;
         self.since = Instant::now();
         let mood = self.view.mood;
-        // The tag stays while Dex thinks, asks or listens in the middle of a task.
+        // The tag stays while Si thinks, asks or listens in the middle of a task.
         if !matches!(mood, Mood::Busy | Mood::Ask | Mood::Hearing) && self.tag.panel.isVisible() && !self.tag.fading {
             self.tag.fading = true;
             fade_tag();
@@ -544,7 +544,7 @@ impl Pill {
         self.listens.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         if let Some(button) = self.status.button(MainThreadMarker::from(&*self.panel)) {
             button.setAppearsDisabled(!on);
-            button.setToolTip(Some(if on { ns_string!("Dexter is listening") } else { ns_string!("Dexter is not listening") }));
+            button.setToolTip(Some(if on { ns_string!("Si is listening") } else { ns_string!("Si is not listening") }));
         }
         self.layout();
         self.panel.orderFrontRegardless();
@@ -635,7 +635,7 @@ impl Pill {
     }
 }
 
-/// The middle bars are the tallest. While Dex works in silence, a small wave runs through them.
+/// The middle bars are the tallest. While Si works in silence, a small wave runs through them.
 fn bar_height(i: usize, time: f64, level: f64, working: bool) -> f64 {
     const SHAPE: [f64; BARS] = [0.5, 0.8, 1.0, 0.7, 0.45];
     let phase = i as f64 * 0.9;

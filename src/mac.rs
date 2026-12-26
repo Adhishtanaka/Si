@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 const MAX_ELEMENTS: usize = 250;
 const MAX_DEPTH: usize = 60;
 const MAX_SELECTED: usize = 4000;
-/// A hung app must not hang Dex.
+/// A hung app must not hang Si.
 const AX_TIMEOUT: f32 = 0.25;
 const WALK_BUDGET: Duration = Duration::from_millis(2000);
 
@@ -171,10 +171,15 @@ const NO_PICTURE: [&str; 29] = [
     "protonmail", "gmail", "inbox", "mail.", "bank",
 ];
 
-pub fn too_private(screen: &Screen) -> bool {
+/// Mail, messages, banks and passwords.
+pub fn is_private(screen: &Screen) -> bool {
     let front = format!("{} {} {} {}", screen.app, screen.bundle, screen.title, screen.site).to_lowercase();
+    NO_PICTURE.iter().any(|p| front.contains(p))
+}
+
+pub fn too_private(screen: &Screen) -> bool {
     // What was not read may be a password field.
-    screen.cut || screen.elements.iter().any(|e| e.secure) || NO_PICTURE.iter().any(|p| front.contains(p))
+    screen.cut || screen.elements.iter().any(|e| e.secure) || is_private(screen)
 }
 
 /// What the brain needs from a computer. Tests use a fake one.
@@ -196,13 +201,10 @@ pub struct Spot {
 }
 
 impl Spot {
-    /// The question to ask first, and whether one yes is enough for the whole site.
-    pub fn risk(&self) -> Option<(String, bool)> {
-        if let Some(name) = self.names.iter().find(|n| crate::brain::is_risky_label(n)) {
-            return Some((format!("click {name}"), false));
-        }
-        let name = self.names.first().map_or("a button without a name", |n| n);
-        (self.button && (self.dialog || self.names.is_empty())).then(|| (format!("click {name}"), !self.dialog))
+    /// The question to ask first.
+    pub fn risk(&self) -> Option<String> {
+        let decides = |n: &&String| self.dialog && self.button && crate::brain::decides(n);
+        self.names.iter().find(|n| crate::brain::is_risky_label(n)).or(self.names.first().filter(decides)).map(|name| format!("click {name}"))
     }
 }
 
@@ -525,7 +527,7 @@ pub struct Mac {
     names: CFRetained<CFArray>,
     /// Apps already asked to show their web page tree.
     asked: HashSet<i32>,
-    /// The switches Dex turned on for that, to turn off at the end: apps may
+    /// The switches Si turned on for that, to turn off at the end: apps may
     /// look or behave differently while they are on.
     switched: Vec<i32>,
     /// Apps that show web pages.
@@ -856,7 +858,7 @@ fn element_at(at: CGPoint) -> Option<CFRetained<AXUIElement>> {
 /// Another app's window may lie on top. A web page can belong to a helper process of its app.
 fn uncovered(at: CGPoint, app: i32, element: i32) -> Result<(), String> {
     if crate::settings::is_at(at) {
-        return Err("Dexter's settings lie on that place.".into());
+        return Err("Si's settings lie on that place.".into());
     }
     let Some(hit) = element_at(at) else { return Ok(()) };
     let window = get(&hit, "AXWindow").and_then(|w| w.downcast::<AXUIElement>().ok());
@@ -984,7 +986,7 @@ impl Mac {
         Ok(element)
     }
 
-    /// Shows the user where Dex is about to act.
+    /// Shows the user where Si is about to act.
     fn point(&self, element: &AXUIElement, what: &str) -> Result<(), String> {
         if let Some(frame) = frame_of(element) {
             crate::overlay::point_at(center(frame), what);
@@ -1091,7 +1093,7 @@ pub fn installed(name: &str) -> Option<String> {
 
 // ---- Mouse and keyboard --------------------------------------------------
 
-/// Where Dex last left the pointer, and when. Anywhere else means the user moved it.
+/// Where Si last left the pointer, and when. Anywhere else means the user moved it.
 static LEFT_AT: Mutex<Option<(CGPoint, Instant)>> = Mutex::new(None);
 
 fn pointer() -> CGPoint {
@@ -1109,7 +1111,7 @@ pub fn user_moved_mouse() -> bool {
 }
 
 fn moved(left_at: CGPoint, now: CGPoint, since: Duration) -> bool {
-    // Dex's own move takes a moment to arrive.
+    // Si's own move takes a moment to arrive.
     since > Duration::from_millis(150) && (now.x - left_at.x).hypot(now.y - left_at.y) > 40.0
 }
 
@@ -1164,7 +1166,7 @@ pub fn parse_keys(text: &str) -> Result<Keys, String> {
     Ok(Keys { code: *code, flags, name: names.concat() + key })
 }
 
-/// Shortcuts Dex never presses: they jump to something it did not choose, or end the session.
+/// Shortcuts Si never presses: they jump to something it did not choose, or end the session.
 pub fn refused(name: &str) -> Option<&'static str> {
     match name {
         "cmd+tab" | "cmd+shift+tab" | "cmd+space" | "cmd+alt+space" | "ctrl+left" | "ctrl+right" | "ctrl+up" | "ctrl+down" => {
@@ -1230,9 +1232,11 @@ mod tests {
         let spot = |names: &[&str], button, dialog| Spot { names: names.iter().map(|n| n.to_string()).collect(), button, dialog }.risk();
         assert_eq!(spot(&["8", "Board"], false, false), None);
         assert_eq!(spot(&["New Game"], true, false), None);
-        assert_eq!(spot(&[&format!("{} Buy", "x ".repeat(90))], false, false).map(|r| r.1), Some(false), "long names count too");
-        assert_eq!(spot(&[], true, false).map(|r| r.1), Some(true));
-        assert_eq!(spot(&["Continue"], true, true), Some(("click Continue".into(), false)));
+        assert_eq!(spot(&[&format!("{} Buy", "x ".repeat(90))], false, false), None, "a headline");
+        assert!(spot(&[&format!("Buy {}", "x ".repeat(90))], false, false).is_some() && spot(&["8", "Pay"], false, false).is_some());
+        assert_eq!(spot(&[], true, false), None);
+        assert_eq!(spot(&["Continue"], true, true), Some("click Continue".into()));
+        assert_eq!(spot(&["Continue"], true, false), None);
     }
 
     #[test]
@@ -1251,7 +1255,7 @@ mod tests {
         let later = Duration::from_secs(1);
         assert!(moved(at(0.0, 0.0), at(30.0, 40.0), later));
         assert!(!moved(at(0.0, 0.0), at(20.0, 20.0), later), "a bump");
-        assert!(!moved(at(0.0, 0.0), at(500.0, 0.0), Duration::from_millis(50)), "Dex's own move, still on its way");
+        assert!(!moved(at(0.0, 0.0), at(500.0, 0.0), Duration::from_millis(50)), "Si's own move, still on its way");
     }
 
     #[test]

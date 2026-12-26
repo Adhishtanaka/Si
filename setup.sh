@@ -1,5 +1,5 @@
 #!/bin/bash
-# Downloads the speech models (about 220 MB) into models/. Safe to run again.
+# Downloads the speech models (about 320 MB) into models/. Safe to run again.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p models
@@ -33,9 +33,8 @@ fetch() { # <release tag> <name>
 
 wake=sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
 fetch kws-models "$wake" & wake_job=$!
-fetch tts-models sherpa-onnx-pocket-tts-int8-2026-01-26 & tts=$!
-voice=https://huggingface.co/kyutai/tts-voices/resolve/main/voice-zero/bill_boerst.wav
-for url in "$base/asr-models/silero_vad.onnx" "$voice"; do
+fetch tts-models kokoro-en-v0_19 & tts=$!
+for url in "$base/asr-models/silero_vad.onnx" "$base/tts-models/lexicon-en-us.txt"; do
   name=$(basename "$url")
   if [ ! -f "$name" ]; then
     get "$url" "$name.part"
@@ -45,7 +44,10 @@ done
 wait "$wake_job"
 wait "$tts"
 
-# Not used: the compressed wake word files, and sample recordings.
+# The list lacks this one common word.
+grep -q '^or ||' lexicon-en-us.txt || echo 'or || ɔː ɹ' >> lexicon-en-us.txt
+
+# Not used: the compressed wake word files, sample recordings, and data for other languages.
 rm -f "$wake"/*.int8.onnx
-rm -rf "$wake/test_wavs" sherpa-onnx-pocket-tts-int8-2026-01-26/test_wavs
+rm -rf "$wake/test_wavs" kokoro-en-v0_19/espeak-ng-data
 echo "Models ready."

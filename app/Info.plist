@@ -2,16 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleExecutable</key><string>dexter</string>
-	<key>CFBundleIconFile</key><string>Dexter</string>
-	<key>CFBundleIdentifier</key><string>io.github.adhishtanaka.dexter</string>
-	<key>CFBundleName</key><string>Dexter</string>
+	<key>CFBundleExecutable</key><string>si</string>
+	<key>CFBundleIconFile</key><string>Si</string>
+	<key>CFBundleIdentifier</key><string>io.github.adhishtanaka.si</string>
+	<key>CFBundleName</key><string>Si</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>VERSION</string>
 	<key>CFBundleVersion</key><string>VERSION</string>
 	<key>LSMinimumSystemVersion</key><string>26.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
-	<key>NSMicrophoneUsageDescription</key><string>Dexter listens for “Hey Dex” and for what you ask it to do.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Si listens for “Hey Si” and for what you ask it to do.</string>
 </dict>
 </plist>

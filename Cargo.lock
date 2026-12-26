@@ -364,27 +364,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
-name = "dexter"
-version = "0.1.0"
-dependencies = [
- "block2",
- "cpal",
- "dispatch2",
- "objc2",
- "objc2-app-kit",
- "objc2-application-services",
- "objc2-avf-audio",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation",
- "objc2-quartz-core",
- "regex",
- "serde_json",
- "sherpa-onnx",
- "ureq 3.6.0",
-]
-
-[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1499,6 +1478,27 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "si"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "cpal",
+ "dispatch2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-application-services",
+ "objc2-avf-audio",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "regex",
+ "serde_json",
+ "sherpa-onnx",
+ "ureq 3.6.0",
+]
 
 [[package]]
 name = "simd-adler32"

@@ -1,4 +1,4 @@
-//! Dex: say "Hey Dex" and a request, and it does it on this Mac.
+//! Si: say "Hey Si" and a request, and it does it on this Mac.
 
 mod brain;
 mod mac;
@@ -21,23 +21,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const ANSWER_TIME: Duration = Duration::from_secs(8);
-/// How long the user may go on after a reply without "Hey Dex".
+/// How long the user may go on after a reply without "Hey Si".
 const FOLLOW_UP: Duration = Duration::from_secs(10);
-/// Dex waits at most this long for someone who talks over it; longer is a TV.
+/// Si waits at most this long for someone who talks over it; longer is a TV.
 const MAX_HOLD: Duration = Duration::from_secs(8);
 
-/// The ways speech to text spells "Hey Dex".
+/// The ways speech to text spells "Hey Si".
 pub fn default_wake() -> Vec<String> {
-    ["hey dex", "hey dexter", "hey decks", "hey deck", "hey dax", "hay dex", "hey dix", "hey diggs", "hey digs", "hey dicks", "hey bex", "heydex"].map(String::from).to_vec()
+    ["hey si", "hey c", "hey cee", "hey sea", "hey sy", "hay si", "hay c", "hi c", "heysi", "hey k c"].map(String::from).to_vec()
 }
 
 fn llm() -> Result<Llm, String> {
     let get = |n| setting(n).unwrap_or_default();
-    let extra = match setting("DEX_EXTRA") {
-        Some(text) => serde_json::from_str(&text).map_err(|e| format!("DEX_EXTRA in .env is not a JSON object: {e}"))?,
+    let extra = match setting("SI_EXTRA") {
+        Some(text) => serde_json::from_str(&text).map_err(|e| format!("SI_EXTRA in .env is not a JSON object: {e}"))?,
         None => Default::default(),
     };
-    Ok(Llm { url: get("DEX_BASE_URL"), model: get("DEX_MODEL"), key: get("DEX_API_KEY"), extra })
+    Ok(Llm { url: get("SI_BASE_URL"), model: get("SI_MODEL"), key: get("SI_API_KEY"), extra })
 }
 
 fn main() {
@@ -47,7 +47,7 @@ fn main() {
         ["--muted"] => start(true),
         ["--look"] => look(),
         ["--text", task] => typed(task),
-        _ => Err("Usage: dexter [--text \"request\" | --look | --muted]".into()),
+        _ => Err("Usage: si [--text \"request\" | --look | --muted]".into()),
     };
     if let Err(e) = result {
         eprintln!("{e}");
@@ -59,12 +59,12 @@ fn check_access() -> Result<(), String> {
     if mac::trusted(true) {
         return Ok(());
     }
-    Err("Dex needs permission to control this Mac: System Settings > Privacy & Security > Accessibility. \
-         Turn it on for the app you started Dex from, such as Terminal, then start Dex again."
+    Err("Si needs permission to control this Mac: System Settings > Privacy & Security > Accessibility. \
+         Turn it on for the app you started Si from, such as Terminal, then start Si again."
         .into())
 }
 
-/// Shows what Dex sees, after a moment to switch to another window.
+/// Shows what Si sees, after a moment to switch to another window.
 fn look() -> Result<(), String> {
     check_access()?;
     eprintln!("Reading the front window in 3 seconds.");
@@ -86,7 +86,7 @@ impl Person for Keyboard {
         println!("{note}");
     }
     fn confirm(&self, question: &str, all: &str, _: &str) -> bool {
-        print!("{all}\nDex: {question} ");
+        print!("{all}\nSi: {question} ");
         let _ = std::io::stdout().flush();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && voice::is_yes(&line)
@@ -98,7 +98,7 @@ fn typed(task: &str) -> Result<(), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     let talk = brain::Talk { memory: &Memory::new(home()), turns: &[], follow_up: false };
     if let Some(result) = brain::run(task, &talk, &mut mac::Mac::new(cancel.clone()), &llm()?, &Keyboard, &cancel) {
-        println!("Dex: {}", result.unwrap_or_else(|problem| problem));
+        println!("Si: {}", result.unwrap_or_else(|problem| problem));
     }
     Ok(())
 }
@@ -114,8 +114,10 @@ struct Control {
     /// Set to end the spoken question once it is answered.
     answered: AtomicBool,
     paused: AtomicBool,
+    /// The user agreed to pictures. It counts until Si quits.
+    pictures: AtomicBool,
     conversation: Mutex<Conversation>,
-    /// Until then no "Hey Dex" is needed.
+    /// Until then no "Hey Si" is needed.
     open_until: Mutex<Option<Instant>>,
 }
 
@@ -163,7 +165,7 @@ impl Conversation {
         }
     }
 
-    /// Without an answer the words were not for Dex.
+    /// Without an answer the words were not for Si.
     fn answer(&mut self, number: usize, answer: &str) {
         self.last = Some(Instant::now());
         if answer.is_empty() {
@@ -242,13 +244,13 @@ impl Control {
         self.question.lock().unwrap().as_ref().map(|q| q.asked)
     }
 
-    /// The time left to go on without "Hey Dex".
+    /// The time left to go on without "Hey Si".
     fn open_for(&self) -> Option<Duration> {
         let until = *self.open_until.lock().unwrap();
         until.and_then(|t| t.checked_duration_since(Instant::now()))
     }
 
-    /// Whether something said since `began` may be meant for Dex without "Hey Dex": it talks,
+    /// Whether something said since `began` may be meant for Si without "Hey Si": it talks,
     /// asks, or has just answered.
     fn waits_for(&self, began: Instant) -> bool {
         let (running, answering) = self.job.lock().unwrap().as_ref().filter(|j| !j.thread.is_finished()).map_or((false, false), |j| (true, j.answering.load(Ordering::SeqCst)));
@@ -268,7 +270,7 @@ impl Control {
         }
     }
 
-    /// The same after "Understanding…", when it only sounded like "Hey Dex".
+    /// The same after "Understanding…", when it only sounded like "Hey Si".
     fn settle_after(&self, woken: bool) {
         if woken && !self.job.lock().unwrap().as_ref().is_some_and(|j| !j.thread.is_finished()) {
             overlay::show(resting(false));
@@ -321,14 +323,14 @@ impl Control {
     }
 }
 
-const OPEN: &str = "Listening… no need to say “Hey Dex”";
+const OPEN: &str = "Listening… no need to say “Hey Si”";
 
 fn open(text: impl Into<String>, left: Duration) -> View {
     View { lasts: Some(left), ..View::new(Mood::Hearing, text) }
 }
 
 fn resting(paused: bool) -> View {
-    if paused { View::new(Mood::Off, "Not listening. Click to turn on") } else { View::new(Mood::Ready, "Say “Hey Dex”") }
+    if paused { View::new(Mood::Off, "Not listening. Click to turn on") } else { View::new(Mood::Ready, "Say “Hey Si”") }
 }
 
 fn stopped() -> View {
@@ -376,6 +378,12 @@ impl Person for Speaker {
         *self.control.question.lock().unwrap() = None;
         mac::mark_pointer(); // it was free to go to the buttons
         yes && !self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn may_see(&self, question: &str) -> bool {
+        let fine = self.control.pictures.load(Ordering::SeqCst) || self.confirm(question, question, question);
+        self.control.pictures.store(fine, Ordering::SeqCst);
+        fine
     }
 
     fn noted(&self, note: &str) {
@@ -433,13 +441,13 @@ fn work(request: String, llm: &Llm, mut person: Speaker, follow_up: bool) {
     let done = AtomicBool::new(false);
     let result = std::thread::scope(|s| {
         s.spawn(|| {
-            // The mouse is the user's: when they take it, Dex stops.
+            // The mouse is the user's: when they take it, Si stops.
             mac::mark_pointer();
             while !done.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
                 if person.control.question.lock().unwrap().is_some() {
                     mac::mark_pointer();
                 } else if mac::user_moved_mouse() {
-                    println!("You moved the mouse, so Dex stopped.");
+                    println!("You moved the mouse, so Si stopped.");
                     cancel.store(true, Ordering::SeqCst);
                     overlay::show(stopped());
                 }
@@ -455,7 +463,7 @@ fn work(request: String, llm: &Llm, mut person: Speaker, follow_up: bool) {
     let answer = result.unwrap_or_else(|problem| problem);
     person.control.conversation.lock().unwrap().answer(turn, &answer);
     if answer.is_empty() {
-        // It was not for Dex. The user may still go on.
+        // It was not for Si. The user may still go on.
         return person.view(person.control.open_for().map_or(resting(false), |left| open(OPEN, left)));
     }
     let view = View { tip: answer.clone(), ..View::new(mood, format!("{sign} {answer}")) };
@@ -485,14 +493,14 @@ fn same_service(a: &str, b: &str) -> bool {
 
 impl Online {
     fn set_up(llm: &Llm) -> Option<Self> {
-        let url = setting("DEX_ASR_URL")?;
+        let url = setting("SI_ASR_URL")?;
         // The language model's key goes only to the service it belongs to.
-        let key = setting("DEX_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
+        let key = setting("SI_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
         Some(Self { key: key.unwrap_or_default(), url })
     }
 }
 
-/// Turns speech into text on another thread, so that Dex goes on listening.
+/// Turns speech into text on another thread, so that Si goes on listening.
 fn write_down(audio: Vec<f32>) -> std::thread::JoinHandle<Result<String, String>> {
     std::thread::spawn(move || {
         let service = Online::set_up(&llm()?).ok_or("Speech to text is not set up. Open Settings in the menu bar.")?;
@@ -517,7 +525,7 @@ fn start(muted: bool) -> Result<(), String> {
         let problem = match std::thread::spawn(move || listen(&control)).join() {
             Ok(Ok(())) => return,
             Ok(Err(e)) => e,
-            Err(_) => "Dexter had a problem. Quit it and open it again.".into(),
+            Err(_) => "Si had a problem. Quit it and open it again.".into(),
         };
         eprintln!("{problem}");
         overlay::show(trouble(&problem));
@@ -526,15 +534,15 @@ fn start(muted: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Waits until macOS lets Dex control the Mac. That needs no new start.
+/// Waits until macOS lets Si control the Mac. That needs no new start.
 fn wait_for_access() {
     if mac::trusted(false) {
         return;
     }
     settings::forget_old_access();
     mac::trusted(true); // macOS shows its question
-    println!("Dex needs System Settings > Privacy & Security > Accessibility.");
-    overlay::show(trouble("Allow Dexter in System Settings › Accessibility"));
+    println!("Si needs System Settings > Privacy & Security > Accessibility.");
+    overlay::show(trouble("Allow Si in System Settings › Accessibility"));
     while !mac::trusted(false) {
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -545,7 +553,7 @@ fn open_mic(echo_free: bool, voice: &voice::Voice) -> Result<voice::Mic, String>
     if echo_free {
         match voice::Mic::open_echo_free() {
             Ok(mic) => return Ok(mic),
-            Err(e) => eprintln!("No echo cancellation ({e}): Dex can't listen while it speaks."),
+            Err(e) => eprintln!("No echo cancellation ({e}): Si can't listen while it speaks."),
         }
     }
     voice::Mic::open(voice.speaking.clone())
@@ -562,7 +570,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
     std::thread::spawn(move || preparing.prepare());
     let wake = default_wake();
     wait_for_access();
-    if setting("DEX_BASE_URL").is_none() || setting("DEX_MODEL").is_none() || setting("DEX_ASR_URL").is_none() {
+    if setting("SI_BASE_URL").is_none() || setting("SI_MODEL").is_none() || setting("SI_ASR_URL").is_none() {
         println!("Not set up yet: fill in the settings.");
         settings::open();
     }
@@ -577,14 +585,14 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
     voice::ask_for_mic();
     let mut echo_free = true;
     let mut mic = open_mic(echo_free, &voice)?;
-    println!("Say \"Hey Dex\" and what you want.");
+    println!("Say \"Hey Si\" and what you want.");
     overlay::show(resting(false));
 
-    // After a bare "Hey Dex", the next sentence is the request.
+    // After a bare "Hey Si", the next sentence is the request.
     let mut awake_until: Option<Instant> = None;
     // A request that broke off in the middle, waiting for the rest.
     let mut held: Vec<f32> = Vec::new();
-    // Since when Dex waits in the middle of its reply because someone speaks.
+    // Since when Si waits in the middle of its reply because someone speaks.
     let mut held_since: Option<Instant> = None;
     // The text of what was said before a pause, made while waiting for more. With the length of the sound.
     let mut early: Option<(usize, std::thread::JoinHandle<Result<String, String>>)> = None;
@@ -607,7 +615,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
         any_sound |= chunk.as_ref().is_some_and(|(c, _)| c.iter().any(|s| *s != 0.0));
         if !any_sound && opened.elapsed() > Duration::from_secs(4) {
             if mic.is_echo_free() {
-                eprintln!("Echo cancellation gives no sound here: Dex can't listen while it speaks.");
+                eprintln!("Echo cancellation gives no sound here: Si can't listen while it speaks.");
                 echo_free = false;
                 mic = open_mic(echo_free, &voice)?;
                 opened = Instant::now();
@@ -631,7 +639,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             continue;
         };
         if chunk.is_empty() {
-            segmenter.reset(); // Dex is speaking
+            segmenter.reset(); // Si is speaking
             continue;
         }
         let was_hearing = segmenter.hearing_speech();
@@ -641,7 +649,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             overlay::hearing();
         }
         if let Some(audio) = segmenter.paused().filter(|a| early.as_ref().is_none_or(|(length, _)| *length != a.len())) {
-            // Only what may be meant for Dex leaves the Mac.
+            // Only what may be meant for Si leaves the Mac.
             let wanted = control.waits_for(voice::began(&audio, at)) || awake_until.is_some() || !held.is_empty();
             if wanted || spotter.hear(&audio).wake {
                 early = Some((audio.len(), write_down(audio)));
@@ -676,7 +684,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             if !said_stop {
                 if !(spotted.wake || control.waits_for(began) || awake_until.is_some() || time_is_up || !held.is_empty()) {
                     control.settle();
-                    continue; // not for Dex: it stays on the Mac
+                    continue; // not for Si: it stays on the Mac
                 }
                 if spotted.wake && !running {
                     overlay::show(View::new(Mood::Busy, "Understanding…"));
@@ -748,11 +756,11 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             let follow_up = command.is_none() && awake_until.is_none();
             if follow_up && !corrects {
                 let open = control.open_until.lock().unwrap().is_some_and(|t| began < t) && !running;
-                // "Uh-huh" is an answer only when Dex asked something.
+                // "Uh-huh" is an answer only when Si asked something.
                 let go_on = voice::is_go_on(request, answering) && !voice::is_bye(request) && !voice.last_reply_asks();
                 if !(open || answering) || go_on {
                     control.settle_after(spotted.wake);
-                    continue; // not for Dex, and not printed either
+                    continue; // not for Si, and not printed either
                 }
             }
             if voice::is_bye(request) {
@@ -783,7 +791,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
                 control.stop();
             }
             if answering {
-                // Should this turn out to be nothing for Dex, the conversation goes on.
+                // Should this turn out to be nothing for Si, the conversation goes on.
                 *control.open_until.lock().unwrap() = Some(Instant::now() + FOLLOW_UP);
             }
             let cancel = Arc::new(AtomicBool::new(false));

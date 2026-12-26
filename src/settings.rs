@@ -1,4 +1,4 @@
-//! Where Dex keeps its files, the settings in `.env`, and the window that changes them.
+//! Where Si keeps its files, the settings in `.env`, and the window that changes them.
 
 use crate::brain::HTTP;
 use crate::memory::private_file;
@@ -15,17 +15,17 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-/// The `Contents` folder when Dex runs as Dexter.app.
+/// The `Contents` folder when Si runs as Si.app.
 static BUNDLE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;
     let contents = program.parent().filter(|p| p.ends_with("Contents/MacOS"))?.parent()?;
     Some(contents.into())
 });
 
-/// The settings, the memory and the log. The app has its own folder; otherwise it is where Dex is started.
+/// The settings, the memory and the log. The app has its own folder; otherwise it is where Si is started.
 static HOME: LazyLock<PathBuf> = LazyLock::new(|| match (&*BUNDLE, std::env::var("HOME")) {
     (Some(_), Ok(home)) => {
-        let dir = Path::new(&home).join("Library/Application Support/Dexter");
+        let dir = Path::new(&home).join("Library/Application Support/Si");
         use std::os::unix::fs::DirBuilderExt;
         if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir) {
             eprintln!("Could not make {}: {e}", dir.display());
@@ -44,7 +44,7 @@ pub fn home() -> &'static Path {
 pub fn forget_old_access() {
     if BUNDLE.is_some() {
         for what in ["Accessibility", "ScreenCapture"] {
-            let _ = std::process::Command::new("/usr/bin/tccutil").args(["reset", what, "io.github.adhishtanaka.dexter"]).output();
+            let _ = std::process::Command::new("/usr/bin/tccutil").args(["reset", what, "io.github.adhishtanaka.si"]).output();
         }
     }
 }
@@ -124,12 +124,12 @@ struct Field {
 }
 
 const FIELDS: [Field; 6] = [
-    Field { name: "DEX_BASE_URL", label: "Address", hint: "https://…", start: "https://api.deepseek.com", secret: false },
-    Field { name: "DEX_MODEL", label: "Model", hint: "Name of the model", start: "deepseek-flash", secret: false },
-    Field { name: "DEX_API_KEY", label: "API key", hint: "Paste your key", start: "", secret: true },
-    Field { name: "DEX_EXTRA", label: "Extra options", hint: "JSON, can stay empty", start: r#"{"thinking":{"type":"disabled"}}"#, secret: false },
-    Field { name: "DEX_ASR_URL", label: "Address", hint: "https://…", start: "https://api.deepseek.com/v1/tools/asr", secret: false },
-    Field { name: "DEX_ASR_KEY", label: "API key", hint: "Empty: the same key as above", start: "", secret: true },
+    Field { name: "SI_BASE_URL", label: "Address", hint: "https://…", start: "https://api.deepseek.com", secret: false },
+    Field { name: "SI_MODEL", label: "Model", hint: "Name of the model", start: "deepseek-flash", secret: false },
+    Field { name: "SI_API_KEY", label: "API key", hint: "Paste your key", start: "", secret: true },
+    Field { name: "SI_EXTRA", label: "Extra options", hint: "JSON, can stay empty", start: r#"{"thinking":{"type":"disabled"}}"#, secret: false },
+    Field { name: "SI_ASR_URL", label: "Address", hint: "https://…", start: "https://api.deepseek.com/v1/tools/asr", secret: false },
+    Field { name: "SI_ASR_KEY", label: "API key", hint: "Empty: the same key as above", start: "", secret: true },
 ];
 
 const WIDTH: f64 = 520.0;
@@ -188,7 +188,7 @@ pub fn open() {
     });
 }
 
-/// Whether the window lies at this place, measured from the top left: Dex must never click in it.
+/// Whether the window lies at this place, measured from the top left: Si must never click in it.
 pub fn is_at(at: CGPoint) -> bool {
     let mut covered = false;
     DispatchQueue::main().exec_sync(|| {
@@ -216,7 +216,7 @@ impl Window {
                 NSWindow::alloc(mtm), rect(0.0, 0.0, WIDTH, HEIGHT), NSWindowStyleMask::Titled | NSWindowStyleMask::Closable, NSBackingStoreType::Buffered, false,
             )
         };
-        window.setTitle(ns_string!("Dexter Settings"));
+        window.setTitle(ns_string!("Si Settings"));
         unsafe { window.setReleasedWhenClosed(false) };
         window.setSharingType(NSWindowSharingType::None); // it has the keys
         let content = NSView::new(mtm);
@@ -231,7 +231,7 @@ impl Window {
         let heading = |words: &str, y: f64| {
             text(words, rect(24.0, y, WIDTH - 48.0, 20.0)).setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
         };
-        heading("Language model: decides what Dex does", HEIGHT - 40.0);
+        heading("Language model: decides what Si does", HEIGHT - 40.0);
         heading("Speech to text: understands what you say", HEIGHT - 206.0);
         heading("Permissions", HEIGHT - 304.0);
         let fields = FIELDS.iter().enumerate().map(|(i, f)| {
@@ -267,7 +267,7 @@ impl Window {
     fn fill(&self) {
         for (field, f) in self.fields.iter().zip(&FIELDS) {
             // Defaults only for a fresh start: later, an empty value was meant.
-            let value = get(f.name).unwrap_or_else(|| if get("DEX_BASE_URL").is_none() { f.start.into() } else { String::new() });
+            let value = get(f.name).unwrap_or_else(|| if get("SI_BASE_URL").is_none() { f.start.into() } else { String::new() });
             field.setStringValue(&NSString::from_str(&value));
         }
         for ((button, (name, _)), ok) in self.access.iter().zip(ACCESS).zip([crate::mac::trusted(false), crate::voice::mic_allowed() == Some(true), crate::mac::may_see()]) {
@@ -283,12 +283,12 @@ impl Window {
     fn save(&self) {
         let values: Vec<(&str, String)> = self.fields.iter().zip(&FIELDS).map(|(field, f)| (f.name, field.stringValue().to_string().trim().to_string())).collect();
         let value = |name| values.iter().find(|(n, _)| *n == name).map_or("", |(_, v)| v.as_str());
-        for name in ["DEX_BASE_URL", "DEX_ASR_URL"] {
+        for name in ["SI_BASE_URL", "SI_ASR_URL"] {
             if let Some(problem) = address_problem(value(name)) {
                 return self.say(problem);
             }
         }
-        let extra = value("DEX_EXTRA");
+        let extra = value("SI_EXTRA");
         if !extra.is_empty() && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(extra).is_err() {
             return self.say("Extra options must be a JSON object, or empty.");
         }
@@ -296,7 +296,7 @@ impl Window {
             return self.say(&format!("Could not save: {e}"));
         }
         self.say("Saved. Checking the language model…");
-        let (url, model, key) = (value("DEX_BASE_URL").to_string(), value("DEX_MODEL").to_string(), value("DEX_API_KEY").to_string());
+        let (url, model, key) = (value("SI_BASE_URL").to_string(), value("SI_MODEL").to_string(), value("SI_API_KEY").to_string());
         std::thread::spawn(move || {
             let result = check(&url, &model, &key);
             DispatchQueue::main().exec_async(move || WINDOW.with_borrow(|w| w.iter().for_each(|w| w.say(&result))));
@@ -319,7 +319,7 @@ fn check(url: &str, model: &str, key: &str) -> String {
     let list: serde_json::Value = answer.body_mut().read_to_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let names: Vec<&str> = list["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).collect();
     if names.is_empty() || names.contains(&model) {
-        "Saved. The key works, and Dex uses it from now on.".into()
+        "Saved. The key works, and Si uses it from now on.".into()
     } else {
         format!("Saved, but there is no model “{model}”. Try: {}", names[..names.len().min(3)].join(", "))
     }
@@ -331,18 +331,18 @@ mod tests {
 
     #[test]
     fn env_file() {
-        let file = "# DEX_MODEL=no\nDEX_MODEL = \"a=b\"\nDEX_API_KEY=\n";
-        assert_eq!(read_env(file, "DEX_MODEL").as_deref(), Some("a=b"));
-        assert_eq!(read_env(file, "DEX_API_KEY").as_deref(), Some(""));
-        assert_eq!(read_env(file, "DEX_WAKE"), None);
+        let file = "# SI_MODEL=no\nSI_MODEL = \"a=b\"\nSI_API_KEY=\n";
+        assert_eq!(read_env(file, "SI_MODEL").as_deref(), Some("a=b"));
+        assert_eq!(read_env(file, "SI_API_KEY").as_deref(), Some(""));
+        assert_eq!(read_env(file, "SI_WAKE"), None);
     }
 
     #[test]
     fn a_change_keeps_the_other_lines() {
-        let file = "# Mine\nDEX_MODEL = old\nOTHER=1\nDEX_MODEL=twice\n";
-        assert_eq!(write_env(file, "DEX_MODEL", " new\nOTHER=2 "), "# Mine\nDEX_MODEL=newOTHER=2\nOTHER=1\n");
-        assert_eq!(write_env("", "DEX_API_KEY", "k"), "DEX_API_KEY=k\n");
-        assert_eq!(read_env(&write_env("# DEX_MODEL=x", "DEX_MODEL", "y"), "DEX_MODEL").as_deref(), Some("y"));
+        let file = "# Mine\nSI_MODEL = old\nOTHER=1\nSI_MODEL=twice\n";
+        assert_eq!(write_env(file, "SI_MODEL", " new\nOTHER=2 "), "# Mine\nSI_MODEL=newOTHER=2\nOTHER=1\n");
+        assert_eq!(write_env("", "SI_API_KEY", "k"), "SI_API_KEY=k\n");
+        assert_eq!(read_env(&write_env("# SI_MODEL=x", "SI_MODEL", "y"), "SI_MODEL").as_deref(), Some("y"));
     }
 
     #[test]

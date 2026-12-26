@@ -1,4 +1,4 @@
-//! What Dex keeps on this Mac: facts about the user, and a log of all it did.
+//! What Si keeps on this Mac: facts about the user, and a log of all it did.
 //! Both are plain text. The language model gets a few facts and searches for the rest.
 
 use crate::private::Private;
@@ -14,7 +14,7 @@ const MAX_SENT: usize = 2400;
 const MAX_FACT: usize = 200;
 const MAX_FOUND: usize = 10;
 const KEEP_DAYS: f64 = 30.0;
-const HEADING: &str = "# What Dex knows about you. One fact per line; change what you like.\n";
+const HEADING: &str = "# What Si knows about you. One fact per line; change what you like.\n";
 
 /// One change at a time.
 static BUSY: Mutex<()> = Mutex::new(());
@@ -104,7 +104,7 @@ impl Memory {
         let fact = fact.trim_start_matches(['#', '-', ' ']);
         let mut private = Private::default();
         let hidden = private.hide(fact);
-        if private.mentions_secret(&hidden) {
+        if private.secret_not_said(&hidden, "") {
             return Err("I don't save passwords, card numbers or keys.".into());
         }
         let _busy = BUSY.lock().unwrap();
@@ -191,7 +191,7 @@ impl Memory {
         for (day, path) in self.logs() {
             let text = std::fs::read_to_string(path).unwrap_or_default();
             // What was said tells more than the single steps, and old searches tell nothing.
-            for line in text.lines().rev().filter(|l| l.get(9..).is_some_and(|l| ["You: ", "Dex: ", "C: "].iter().any(|p| l.starts_with(p)))) {
+            for line in text.lines().rev().filter(|l| l.get(9..).is_some_and(|l| ["You: ", "Si: ", "C: "].iter().any(|p| l.starts_with(p)))) {
                 let line = format!("{day} {line}");
                 found.push((score(&line.to_lowercase()), line));
             }
@@ -319,7 +319,7 @@ pub mod tests {
         let m = empty();
         m.log("You: write to ann@example.com\nmy pin is 4821");
         m.log("  click Send: ok");
-        m.log("Dex: Wrote the message.");
+        m.log("Si: Wrote the message.");
         let log = std::fs::read_to_string(m.log_file()).unwrap();
         assert!(log.contains("You: write to (email) my pin is (secret)\n"), "{log}");
         assert_eq!(log.lines().count(), 3);
