@@ -70,7 +70,8 @@ Si opens sites, types and clicks without asking. It asks for a yes, spoken or cl
 
 - clicks buttons such as Send, Delete, Submit, Buy or Allow, the button that confirms a dialog, or a button without a name in mail and chat apps
 - presses Return where that may send a message, submit a form or run a command
-- clicks anything in password apps, or in the privacy settings of the Mac
+- clicks anything in password apps, or in settings about privacy, passwords, users and the network
+- uses most shortcuts in terminals, code editors and System Settings, or clicks Run there
 - takes the first picture of a window; that yes counts until you quit Si
 
 Some things it refuses without a question: web addresses that the language model made up, and passwords, keys, card numbers, or private details in an address or a search, that you did not say yourself.

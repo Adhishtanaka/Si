@@ -204,7 +204,8 @@ impl Spot {
     /// The question to ask first.
     pub fn risk(&self) -> Option<String> {
         let decides = |n: &&String| self.dialog && self.button && crate::brain::decides(n);
-        self.names.iter().find(|n| crate::brain::is_risky_label(n)).or(self.names.first().filter(decides)).map(|name| format!("click {name}"))
+        let risky = |n: &&String| crate::brain::is_risky_label(n) && (self.button || !crate::brain::is_headline(n));
+        self.names.iter().find(risky).or(self.names.first().filter(decides)).map(|name| format!("click {name}"))
     }
 }
 

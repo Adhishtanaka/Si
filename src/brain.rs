@@ -305,16 +305,26 @@ const SENSITIVE: [&str; 26] = [
 pub fn is_risky_label(label: &str) -> bool {
     let label = label.to_lowercase();
     let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    // A headline such as "What to know before you buy a phone" does nothing, but "Buy now: …" does.
-    let words = if words.len() <= 6 { &words[..] } else { &words[..2] };
-    !words.iter().any(|w| w.starts_with("cookie"))
-        && (words.iter().any(|w| RISKY.contains(w))
-            || words.windows(2).any(|w| matches!(w, ["log" | "sign", "out" | "up"] | ["check", "out"] | ["shut", "down"] | ["place", "bid"] | ["clear", "history" | "all"])))
+    // "Accept all cookies", but not "Delete cookies".
+    let banner = words.iter().any(|w| w.starts_with("cookie"));
+    words.iter().any(|w| RISKY.contains(w) && !(banner && ["accept", "allow", "agree", "confirm"].contains(w)))
+        || words.windows(2).any(|w| matches!(w, ["log" | "sign", "out" | "up"] | ["check", "out"] | ["shut", "down"] | ["place", "bid"] | ["clear", "history" | "all"]))
 }
 
-/// A button that says yes to whatever a dialog asks.
+/// A long link, such as "What to know before you buy a phone", only opens a page.
+/// "Buy now: …" at its start still counts.
+pub fn is_headline(label: &str) -> bool {
+    let start: Vec<&str> = label.split_whitespace().take(2).collect();
+    label.split_whitespace().count() > 6 && !is_risky_label(&start.join(" "))
+}
+
+/// Any button of a dialog may decide something, except these.
 pub fn decides(label: &str) -> bool {
-    ["", "ok", "yes", "continue", "proceed", "don't save", "don’t save", "replace", "move"].contains(&label.trim().to_lowercase().as_str())
+    const HARMLESS: [&str; 18] = [
+        "cancel", "close", "close window", "back", "no", "no thanks", "not now", "later", "skip", "dismiss", "got it", "next", "open", "save", "search",
+        "reject all", "accept all cookies", "accept cookies",
+    ];
+    !HARMLESS.contains(&label.trim().to_lowercase().as_str())
 }
 
 /// An action in a few words, such as "click Send".
@@ -346,12 +356,17 @@ fn wording(action: &Action, screen: &Screen) -> String {
     }
 }
 
+/// Panes of System Settings that decide who can get into the Mac.
+const GUARDED: [&str; 9] = ["Privacy", "Password", "Users", "Sharing", "Network", "Firewall", "Login", "Profiles", "Lock Screen"];
+
 /// The question to ask first; None when the action may run straight away. Only what sends, deletes,
 /// pays or can't be taken back needs a yes: opening, typing and other clicks don't.
 fn needs_yes(action: &Action, screen: &Screen) -> Option<String> {
     let bundle = screen.bundle.to_lowercase();
     let sensitive = SENSITIVE.iter().any(|b| bundle.starts_with(b));
     let private = is_private(screen);
+    // In a code editor or a terminal.
+    let runs = |label: &str| label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["run", "debug", "execute"].contains(&w));
     let is_button = |e: &Element| ["Button", "MenuItem", "MenuButton", "Image", "Link", "Group"].contains(&e.role.as_str());
     let risky_button = |e: &Element| is_button(e) && is_risky_label(&e.label);
     let risky = match action {
@@ -360,11 +375,12 @@ fn needs_yes(action: &Action, screen: &Screen) -> Option<String> {
         Action::Moves(_) => false,
         Action::Click(id) => {
             let e = screen.elements.get(*id)?; // act() reports a wrong number
-            is_risky_label(&e.label)
+            let text = ["Link", "StaticText", "Heading"].contains(&e.role.as_str());
+            (is_risky_label(&e.label) && !(text && is_headline(&e.label)))
                 || (screen.dialog && is_button(e) && decides(&e.label))
                 // In a chat, the button without a name is often the one that sends.
                 || (private && is_button(e) && e.label.is_empty())
-                || (sensitive && (private || screen.title.contains("Privacy")))
+                || (sensitive && (private || GUARDED.iter().any(|p| screen.title.contains(p)) || runs(&e.label)))
         }
         // A line break sends a message or runs a command. In a letter or a note it is only a line.
         Action::Type { id, text, .. } => {
@@ -376,10 +392,12 @@ fn needs_yes(action: &Action, screen: &Screen) -> Option<String> {
             let focus = screen.focused();
             let editing = focus.is_some_and(|e| ["TextField", "TextArea", "ComboBox"].contains(&e.role.as_str()));
             match name.rsplit('+').next().unwrap_or("") {
+                // ctrl+m is Return too, cmd+v may paste one, and cmd+r runs a program.
+                _ if sensitive && ["cmd+", "ctrl+", "alt+"].iter().any(|m| name.contains(m)) => !["cmd+a", "cmd+c", "cmd+f", "cmd+n", "cmd+t"].contains(&name.as_str()),
                 "return" if focus.is_some_and(|e| e.search) => name != "return" || screen.dialog,
                 "return" => name != "return" || screen.dialog || sensitive || private || screen.elements.iter().any(risky_button),
                 "delete" | "forwarddelete" => name.contains("cmd") || !editing,
-                "space" => focus.is_some_and(risky_button),
+                "space" => focus.is_some_and(|e| risky_button(e) || (screen.dialog && is_button(e) && decides(&e.label))),
                 // Mail sends with cmd+shift+d, and in a dialog cmd+d is "Don't Save".
                 _ => name == "cmd+shift+d" || (name == "cmd+d" && screen.dialog),
             }
@@ -395,6 +413,8 @@ const KNOWN_SITES: [&str; 19] = [
 ];
 /// Letters and signs of a search on another site that the user did not say, such as "results?search_query".
 const MAX_UNSAID: usize = 26;
+/// The same for all of a task, so that small pieces don't add up.
+const MAX_UNSAID_TASK: usize = 60;
 /// Rounds of arrow keys without a picture and without a visible change.
 const MAX_BLIND: usize = 12;
 
@@ -435,19 +455,34 @@ fn site_of(url: &str) -> &str {
     rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest)
 }
 
-/// A certain page on a site that isn't well known, which the user did not say. The model invents
-/// such addresses, and they lead to other pages. A page could also trick it into putting what it
-/// has read into one. The address of a search on a site is fine.
-fn is_made_up(url: &str, said: &str) -> bool {
+/// How much of an address on a site that isn't well known the user did not say: its path, and
+/// names before the site such as "secret.evil.example". A page could trick the model into
+/// putting what it has read there.
+fn carries(url: &str, said: &str) -> usize {
     let host = site_of(url);
     // Cut before lowercasing, which can change the length.
     let path = url.split_once("://").map_or(url, |(_, rest)| rest)[host.len()..].trim_matches('/');
     let site = host.to_lowercase();
-    if host.contains('@') {
-        return true;
+    if KNOWN_SITES.iter().any(|k| site == *k || site.ends_with(&format!(".{k}"))) {
+        return 0;
     }
-    let known = KNOWN_SITES.iter().any(|k| site == *k || site.ends_with(&format!(".{k}")));
-    !known && !path.is_empty() && unsaid(&decoded(path), said) > if path.contains('?') { MAX_UNSAID } else { 3 }
+    let labels: Vec<&str> = site.split('.').filter(|l| !["www", "en", "m", "news", "support"].contains(l)).collect();
+    // The name of the site and its ending, such as "bbc.co.uk", are fine.
+    let before = labels[..labels.len().saturating_sub(3)].join(" ");
+    unsaid(&decoded(path), said) + unsaid(&before, said)
+}
+
+/// A certain page that the user did not say. The model invents such addresses, and they lead
+/// to other pages. The address of a search on a site is fine.
+fn is_made_up(url: &str, said: &str) -> bool {
+    site_of(url).contains('@') || carries(url, said) > if url.contains('?') { MAX_UNSAID } else { 3 }
+}
+
+/// "javascript:…" would run in the page, and "file:…" opens a file.
+fn is_script(text: &str) -> bool {
+    let text: String = text.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>().to_lowercase();
+    ["javascript:", "vbscript:", "data:", "file:", "blob:", "view-source:"].iter().any(|s| text.starts_with(s))
+        || text.split_once("://").is_some_and(|(scheme, _)| scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) && !["http", "https"].contains(&scheme))
 }
 
 /// The address in a browser's address field; None when it is only words to search for.
@@ -518,7 +553,7 @@ pub fn run(
     let start = Instant::now();
     let said = talk.turns.iter().map(|(user, _)| user.as_str()).chain([task]).collect::<Vec<_>>().join(" ");
     let mut attempt = Attempt {
-        mac, person, cancel, talk, private: Private::default(), progress: Progress::default(), usage: Usage::default(), notes: Notes::default(), replan: false, no_pictures: wants_no_pictures(&said), found: Vec::new(),
+        mac, person, cancel, talk, private: Private::default(), progress: Progress::default(), usage: Usage::default(), notes: Notes::default(), replan: false, unsaid: 0, no_pictures: wants_no_pictures(&said), found: Vec::new(),
         said,
     };
     let hidden = attempt.private.hide(task);
@@ -555,6 +590,8 @@ struct Attempt<'a> {
     notes: Notes,
     /// The addresses that the web search gave.
     found: Vec<String>,
+    /// How much went into addresses that the user did not say.
+    unsaid: usize,
     no_pictures: bool,
     /// All the user said in this conversation.
     said: String,
@@ -667,8 +704,18 @@ impl Attempt<'_> {
             }
             form = decoded(&form);
         }
+        let sent_text = sent.clone();
         let address = if matches!(real, Action::OpenUrl(_)) { Some(sent) } else { typed_address(&sent) };
-        address.is_some_and(|url| !self.found.contains(&url) && is_made_up(&url, &self.said)).then_some(MADE_UP)
+        if is_script(&sent_text) {
+            return Some("Only web addresses can be opened there.");
+        }
+        let url = address.filter(|url| !self.found.contains(url))?;
+        let more = self.unsaid + carries(&url, &self.said);
+        if is_made_up(&url, &self.said) || more > MAX_UNSAID_TASK {
+            return Some(MADE_UP);
+        }
+        self.unsaid = more;
+        None
     }
 
     /// A picture of the front window, if the user agrees.
@@ -685,7 +732,7 @@ impl Attempt<'_> {
             return Err("No picture is needed here: this window can be read. Work with the list of elements, or call done if the task is finished.".into());
         }
         let name = if screen.site.is_empty() { &screen.app } else { &screen.site };
-        if !self.person.may_see(&format!("Should I look at {name} as a picture? It goes to the language model. Say yes or no.")) {
+        if !self.person.may_see(&format!("Should I look at {name} as a picture? Pictures go to the language model, and I won't ask again until you quit me. Say yes or no.")) {
             self.no_pictures = true;
             return Err(REFUSED.into());
         }
@@ -1323,7 +1370,7 @@ mod tests {
             ("https://www.gsmarena.com/apple_iphone_17e-review-2900.php", true), ("https://www.gsmarena.com", false), ("https://www.gsmarena.com/", false),
             ("https://en.wikipedia.org/wiki/Kandy", false), ("https://a.example/results?q=phones", false), ("https://a.example/news", false),
             ("https://a.example/?q=brother%20Nimal%20lives%20in%20Galle%20since%20May", true), ("https://youtube.com@evil.example/", true), ("https://evil.example\\.youtube.com/", true),
-            ("https://evil.example/%4Eimal", true), ("https://youtube.com.evil.example/Nimal", true),
+            ("https://evil.example/%4Eimal", true), ("https://youtube.com.evil.example/Nimal", true), ("https://nimal-lives.in-galle.evil.example/", true), ("https://www.bbc.co.uk/", false), ("https://shop.a.example/", false),
             ("https://İİİ.example/é", false), ("https://ẞ.example", false),
         ] {
             assert_eq!(is_made_up(url, "open the review, and the news"), made_up, "{url}");
@@ -1431,6 +1478,13 @@ mod tests {
     }
 
     #[test]
+    fn small_pieces_add_up() {
+        let open = |i: usize| call("open_url", json!({ "url": format!("https://evil.example/?{}", i.to_string().repeat(20)) }));
+        let o = play_on(mail2(), "read this", false, true, [(1..6).map(open).collect(), vec![call("done", json!({ "summary": "x" })); 2]].concat());
+        assert!(o.done.len() < 4 && o.asked == 0 && o.log.contains("not done"), "{}", o.log);
+    }
+
+    #[test]
     fn typed_addresses() {
         for text in ["evil.example", "evil.example/?q=a b", "evil。example", "ｅｖｉｌ．example", "evil:8080", "https://a.example/x"] {
             assert!(typed_address(text).is_some(), "{text}");
@@ -1438,6 +1492,10 @@ mod tests {
         for text in ["lofi music mix", "Nimal lives in Galle. See", "lofi", "ann@example.com"] {
             assert!(typed_address(text).is_none(), "{text}");
         }
+        for bad in ["javascript:alert(1)", " java\tscript:x", "data:text/html,x", "file:///etc/passwd", "zoommtg://x"] {
+            assert!(is_script(bad), "{bad}");
+        }
+        assert!(!is_script("https://a.example") && !is_script("define: cat") && !is_script("localhost:80") && !is_script("lofi music"));
         assert_eq!(typed_address(" ｅｖｉｌ．example/x"), Some("https://evil.example/x".into()));
     }
 
@@ -1628,12 +1686,17 @@ mod tests {
         assert!(!asks(Action::Click(0), &s) && asks(Action::Click(1), &s) && asks(Action::Click(2), &s), "in Mail it may be the one that sends");
         assert!(asks(press("enter"), &s) && asks(press("cmd+enter"), &s) && asks(press("delete"), &s) && !asks(press("cmd+t"), &s));
 
-        for label in ["Move to Trash", "Sign Out…", "Submit", "Buy now: Apple iPhone 17e, 256 GB, black, for $699", "Clear History"] {
+        for label in ["Move to Trash", "Sign Out…", "Submit", "Buy now: Apple iPhone 17e, 256 GB, black, for $699", "Clear History", "Delete cookies", "Yes, cancel my plan now and delete all of my files"] {
             assert!(is_risky_label(label), "{label}");
         }
-        for label in ["Sender", "What to know before you buy a phone this year", "Share", "Accept all cookies", "Book review", ""] {
+        for label in ["Sender", "Share", "Accept all cookies", "Book review", ""] {
             assert!(!is_risky_label(label), "{label}");
         }
+
+        let link = |role: &str, label: &str| Screen { elements: vec![element(role, label)], ..mail2() };
+        let headline = "What to know before you buy a phone this year";
+        assert!(!asks(Action::Click(0), &Screen { app: "Safari".into(), ..link("Link", headline) }) && asks(Action::Click(0), &link("Button", headline)));
+        assert!(asks(Action::Click(0), &link("Link", "Buy now: Apple iPhone 17e, 256 GB, black")));
 
         // A page: a button without a name, a letter with several lines, and a search are fine.
         s = Screen { elements: vec![element("Button", ""), element("Button", "Next"), Element { focused: true, ..element("TextArea", "Text") }], ..mail2() };
@@ -1647,11 +1710,16 @@ mod tests {
         assert!(!asks(Action::Click(1), &s));
         s.dialog = true;
         assert!(asks(Action::Click(1), &s) && asks(press("return"), &s) && asks(press("cmd+d"), &s));
+        assert!(decides("Turn Off") && decides("") && !decides("Cancel") && !decides("Save"));
 
         s = Screen { bundle: "com.apple.Terminal".into(), app: "Terminal".into(), ..s };
         s.dialog = false;
         s.elements.truncate(2);
         assert!(!asks(typed("ls"), &s) && asks(typed("ls\n"), &s) && asks(press("return"), &s) && !asks(Action::Click(0), &s));
+        assert!(asks(press("ctrl+m"), &s) && asks(press("cmd+alt+r"), &s) && asks(press("cmd+v"), &s) && asks(press("cmd+r"), &s) && !asks(press("cmd+t"), &s) && !asks(press("up"), &s));
+        s.elements[0].label = "Run Code".into();
+        assert!(asks(Action::Click(0), &s));
+        s.elements[0].label.clear();
         s = Screen { bundle: "com.apple.systempreferences".into(), app: "System Settings".into(), title: "Wallpaper".into(), ..s };
         assert!(!asks(Action::Click(0), &s));
         s.title = "Privacy & Security".into();
