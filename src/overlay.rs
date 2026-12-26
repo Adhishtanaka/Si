@@ -40,6 +40,7 @@ pub enum Button {
     /// Open the file with the facts, or today's log.
     Memory,
     Log,
+    Settings,
     Quit,
 }
 
@@ -156,6 +157,7 @@ pub fn run(on_press: impl Fn(Button) + Send + Sync + 'static) {
     let mtm = MainThreadMarker::new().expect("the pill needs the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory); // no Dock icon
+    app.setMainMenu(Some(&edit_menu(mtm)));
     PILL.set(Some(Pill::new(mtm)));
     let _ = ON_PRESS.set(Box::new(on_press));
     show(View::new(Mood::Busy, "Loading voice…"));
@@ -193,6 +195,10 @@ define_class!(
         fn log(&self, _: Option<&AnyObject>) {
             press(Button::Log);
         }
+        #[unsafe(method(settings:))]
+        fn settings(&self, _: Option<&AnyObject>) {
+            press(Button::Settings);
+        }
         #[unsafe(method(quit:))]
         fn quit(&self, _: Option<&AnyObject>) {
             press(Button::Quit);
@@ -215,6 +221,24 @@ fn press(button: Button) {
     if let Some(on_press) = ON_PRESS.get() {
         on_press(button);
     }
+}
+
+fn menu_item(mtm: MainThreadMarker, title: &str, action: objc2::runtime::Sel, key: &str) -> Retained<NSMenuItem> {
+    unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key)) }
+}
+
+/// Never seen, but without it Command-V does nothing in the settings.
+fn edit_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let edit = NSMenu::new(mtm);
+    for (title, action, key) in [
+        ("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a"), ("Close", sel!(performClose:), "w"),
+    ] {
+        edit.addItem(&menu_item(mtm, title, action, key));
+    }
+    let (menu, first) = (NSMenu::new(mtm), NSMenuItem::new(mtm));
+    first.setSubmenu(Some(&edit));
+    menu.addItem(&first);
+    menu
 }
 
 /// A panel that never takes the focus, on all desktops and above all windows.
@@ -271,19 +295,19 @@ impl Tag {
             content.addSubview(&view);
             view
         };
-        let blue = NSColor::systemBlueColor().CGColor();
+        let coral = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.42, 0.24, 1.0).CGColor(); // as the app icon
         let ring = layered(RING / 2.0);
         if let Some(layer) = ring.layer() {
             layer.setBorderWidth(3.0);
-            layer.setBorderColor(Some(&blue));
+            layer.setBorderColor(Some(&coral));
         }
         let back = layered(TAG / 2.0);
         if let Some(layer) = back.layer() {
-            layer.setBackgroundColor(Some(&blue));
+            layer.setBackgroundColor(Some(&coral));
         }
         let label = NSTextField::labelWithString(ns_string!(""), mtm);
         label.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold })));
-        label.setTextColor(Some(&NSColor::whiteColor()));
+        label.setTextColor(Some(&NSColor::blackColor())); // white is hard to read on it
         back.addSubview(&label);
         Self { panel, ring, back, label, from: NSPoint::ZERO, to: NSPoint::ZERO, fading: false }
     }
@@ -370,6 +394,9 @@ struct Pill {
     no: Retained<NSButton>,
     pause: Retained<NSButton>,
     stop: Retained<NSButton>,
+    /// The icon in the menu bar, and the line in its menu that turns the microphone on and off.
+    status: Retained<NSStatusItem>,
+    listens: Retained<NSMenuItem>,
     handler: Retained<Handler>,
     timer: Option<Retained<NSTimer>>,
     view: View,
@@ -447,12 +474,21 @@ impl Pill {
         click.setDelaysPrimaryMouseButtonEvents(false);
         content.addGestureRecognizer(&click);
         let menu = NSMenu::new(mtm);
-        for (title, action) in [("Open memory", sel!(memory:)), ("Open log", sel!(log:)), ("Quit Dex", sel!(quit:))] {
-            let title = NSString::from_str(title);
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &title, Some(action), ns_string!("")) };
+        let item = |title: &str, action, key: &str| {
+            let item = menu_item(mtm, title, action, key);
             unsafe { item.setTarget(Some(target)) };
             menu.addItem(&item);
-        }
+            item
+        };
+        let listens = item("Listen for “Hey Dex”", sel!(pause:), "");
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        item("Settings…", sel!(settings:), ",");
+        item("Open memory", sel!(memory:), "");
+        item("Open log", sel!(log:), "");
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        item("Quit Dexter", sel!(quit:), "q");
+        let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        status.setMenu(Some(&menu));
         unsafe {
             content.setMenu(Some(&menu));
             label.setMenu(Some(&menu));
@@ -460,7 +496,7 @@ impl Pill {
 
         let view = View::new(Mood::Busy, "");
         Self {
-            tag: Tag::new(mtm), panel, glass, content, bars, camera, lock, label, yes, no, pause, stop, handler,
+            tag: Tag::new(mtm), panel, glass, content, bars, camera, lock, label, yes, no, pause, stop, status, listens, handler,
             timer: None, resting: view.clone(), view, since: Instant::now(), level: 0.0,
         }
     }
@@ -497,6 +533,12 @@ impl Pill {
         }
         let (symbol, name) = if mood == Mood::Off { ("play.fill", "Listen again") } else { ("pause.fill", "Stop listening") };
         set_icon(&self.pause, symbol, name);
+        let on = self.resting.mood == Mood::Ready;
+        self.listens.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        if let Some(button) = self.status.button(MainThreadMarker::from(&*self.panel)) {
+            let (symbol, name) = if on { ("waveform", "Dexter is listening") } else { ("waveform.slash", "Dexter is not listening") };
+            set_icon(&button, symbol, name);
+        }
         self.layout();
         self.panel.orderFrontRegardless();
         self.tick();

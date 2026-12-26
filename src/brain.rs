@@ -586,6 +586,10 @@ impl Attempt<'_> {
         if screen.bundle == "com.apple.SecurityAgent" || screen.bundle == "com.apple.loginwindow" {
             return Some(Err("macOS is asking for a password or permission. Only the user can answer that.".into()));
         }
+        // Its window has the keys, and decides where they are sent.
+        if screen.pid == std::process::id() as i32 {
+            return Some(Err("These are Dexter's own settings. Only the user can change them.".into()));
+        }
         if let Action::Press(keys) = action
             && let Some(why) = parse_keys(keys).ok().and_then(|k| refused(&k.name))
         {

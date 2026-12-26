@@ -208,15 +208,20 @@ impl Spot {
 
 // ---- Accessibility helpers -----------------------------------------------
 
-/// True when macOS lets us control the computer; otherwise shows its prompt.
-pub fn trusted() -> bool {
+/// True when macOS lets us control the computer; otherwise it can show its prompt.
+pub fn trusted(ask: bool) -> bool {
     unsafe {
         let options = CFDictionary::from_slices(
             &[kAXTrustedCheckOptionPrompt],
-            &[CFBoolean::new(true)],
+            &[CFBoolean::new(ask)],
         );
         AXIsProcessTrustedWithOptions(Some(options.as_opaque()))
     }
+}
+
+/// Whether pictures of windows are allowed.
+pub fn may_see() -> bool {
+    CGPreflightScreenCaptureAccess()
 }
 
 fn get(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
@@ -771,7 +776,7 @@ impl Desktop for Mac {
         if too_private(screen) {
             return Err("No picture is taken of mail, messages, banks, passwords, or a window too full to check. Work with the list of elements.".into());
         }
-        if !CGPreflightScreenCaptureAccess() {
+        if !may_see() {
             CGRequestScreenCaptureAccess();
             return Err("To see pictures and games I need the permission Screen Recording, in System Settings, Privacy and Security.".into());
         }
@@ -850,6 +855,9 @@ fn element_at(at: CGPoint) -> Option<CFRetained<AXUIElement>> {
 
 /// Another app's window may lie on top. A web page can belong to a helper process of its app.
 fn uncovered(at: CGPoint, app: i32, element: i32) -> Result<(), String> {
+    if crate::settings::is_at(at) {
+        return Err("Dexter's settings lie on that place.".into());
+    }
     let Some(hit) = element_at(at) else { return Ok(()) };
     let window = get(&hit, "AXWindow").and_then(|w| w.downcast::<AXUIElement>().ok());
     let owners = [Some(pid_of(&hit)), window.map(|w| pid_of(&w))];

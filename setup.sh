@@ -1,5 +1,5 @@
 #!/bin/bash
-# Downloads the speech models (about 300 MB) into models/. Safe to run again.
+# Downloads the speech models (about 220 MB) into models/. Safe to run again.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p models
@@ -15,7 +15,7 @@ base=https://github.com/k2-fsa/sherpa-onnx/releases/download
 
 get() { # <url> <file>: resumes, and reconnects when the transfer stalls
   for _ in $(seq 30); do
-    curl -fL -sS -Dex - --connect-timeout 20 --speed-limit 1000 --speed-time 20 -o "$2" "$1" && return
+    curl -fL -sS -C - --connect-timeout 20 --speed-limit 1000 --speed-time 20 -o "$2" "$1" && return
     sleep 2
   done
   echo "Could not download $1. Run ./setup.sh again to continue." >&2
@@ -31,7 +31,8 @@ fetch() { # <release tag> <name>
   touch "$2/.done"
 }
 
-fetch asr-models sherpa-onnx-whisper-base.en & whisper=$!
+wake=sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
+fetch kws-models "$wake" & wake_job=$!
 fetch tts-models sherpa-onnx-pocket-tts-int8-2026-01-26 & tts=$!
 voice=https://huggingface.co/kyutai/tts-voices/resolve/main/voice-zero/bill_boerst.wav
 for url in "$base/asr-models/silero_vad.onnx" "$voice"; do
@@ -41,10 +42,10 @@ for url in "$base/asr-models/silero_vad.onnx" "$voice"; do
     mv "$name.part" "$name"
   fi
 done
-wait "$whisper"
+wait "$wake_job"
 wait "$tts"
 
-# Not used: the large Whisper files, and sample recordings.
-rm -f sherpa-onnx-whisper-base.en/base.en-{encoder,decoder}.onnx
-rm -rf sherpa-onnx-whisper-base.en/test_wavs sherpa-onnx-pocket-tts-int8-2026-01-26/test_wavs
+# Not used: the compressed wake word files, and sample recordings.
+rm -f "$wake"/*.int8.onnx
+rm -rf "$wake/test_wavs" sherpa-onnx-pocket-tts-int8-2026-01-26/test_wavs
 echo "Models ready."

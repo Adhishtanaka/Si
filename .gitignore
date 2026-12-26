@@ -6,3 +6,5 @@ memory.md
 memory.md.new
 voice.bin
 log/
+dist/
+.env.new

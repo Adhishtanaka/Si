@@ -2,17 +2,21 @@
 
 Dexter, or Dex for short, is a voice agent for macOS 26 or later on Apple silicon. Say "Hey Dex, open Safari and search for flights to London" and it does it.
 
-Silero and a small Whisper model listen for "Hey Dex" on the Mac. What you say to Dex then goes to DeepSeek's speech-to-text (`DEX_ASR_URL`; leave it out to stay local). Pocket TTS speaks the replies, also on the Mac. A language model you choose decides the actions. It reads the front window through the accessibility tree. Only games, drawings and pages without readable text need a picture of the window, and for that the model must understand images.
+A small model listens for "Hey Dex" on the Mac. What you say to Dex then goes to an online speech-to-text service, such as DeepSeek's. Pocket TTS speaks the replies, also on the Mac. A language model you choose decides the actions. It reads the front window through the accessibility tree. Only games, drawings and pages without readable text need a picture of the window, and for that the model must understand images.
 
 ## Start
 
 ```sh
-./setup.sh                  # downloads the speech models, about 300 MB
-cp .env.example .env        # then fill in the URL, model and key
-cargo run --release
+./setup.sh       # downloads the speech models, about 220 MB
+./make-app.sh    # builds dist/Dexter.app; needs Rust
 ```
 
-The model must support tool calling. Turn on **Accessibility** and **Microphone** in System Settings > Privacy & Security for the app you start Dex from, such as Terminal. Games also need **Screen Recording**.
+Drag `dist/Dexter.app` to Applications and open it. Dexter has no window of its own, only an icon in the menu bar and the pill at the bottom of the screen.
+
+1. **Permissions:** allow **Accessibility** and **Microphone** when macOS asks. Games also need **Screen Recording**. After a new build macOS asks again, unless you sign the app with your own certificate (see `make-app.sh`).
+2. **Settings** opens by itself the first time: paste your API key and press Save. The defaults are for DeepSeek. Any OpenAI-compatible service works if its model supports tool calling.
+
+The menu bar icon turns listening on and off, opens the settings, the memory and the log, and quits Dexter. The app keeps its files in `~/Library/Application Support/Dexter`. The API keys are there in `.env`, not encrypted, and only your user account can read the file.
 
 ## Use
 
@@ -31,28 +35,27 @@ The model must support tool calling. Turn on **Accessibility** and **Microphone*
 | "Stop" | Ends the running request, also while Dex talks |
 | "Yes" / "No" | Answers a question; no answer within 8 seconds means no |
 | "Use the blue one" as the answer | Corrects the step, and Dex goes on with the same task |
-| "Mute", "turn off your mic", "stop listening" | Closes the microphone; click the pill to open it again |
+| "Mute", "turn off your mic", "stop listening" | Closes the microphone; click the pill or use the menu bar to open it again |
 | "Hey Dex, quit" | Closes Dex |
 
 **Moving the mouse** while Dex works also stops it. What is already done stays done.
 
-The pill at the bottom of the screen shows what Dex heard, the current step and the result. Its bars follow your voice and Dex's voice. Rest the pointer on it for the whole to-do list, press ⏸ to close the microphone and ✕ to stop the task, or right-click it to open the memory or the log, or to quit. While Dex works, a blue tag such as `Dex · Click Send` shows where it clicks and types. Both stay out of screen recordings.
+The pill at the bottom of the screen shows what Dex heard, the current step and the result. Its bars follow your voice and Dex's voice. Rest the pointer on it for the whole to-do list, press ⏸ to close the microphone and ✕ to stop the task, or right-click it to open the memory or the log, or to quit. While Dex works, an orange tag such as `Dex · Click Send` shows where it clicks and types. Both stay out of screen recordings.
 
 Dex remembers the last 10 exchanges of a conversation, for up to 10 minutes after the last one.
 
-For prices, news and other things that change, Dex searches the web first: with DeepSeek's search when `DEX_BASE_URL` is DeepSeek, otherwise on Wikipedia.
+For prices, news and other things that change, Dex searches the web first: with DeepSeek's search when the language model is DeepSeek's, otherwise on Wikipedia.
 
 Clear commands such as "open Safari", "go to github.com", "scroll down", "new tab" and "press command T" run without the language model.
 
-Without a microphone:
+Without the app, for development. The settings then come from `.env` in this folder (see `.env.example`), and the permissions belong to the app you start it from, such as Terminal:
 
 ```sh
+cargo run --release
 cargo run --release -- --text "open Notes and write a shopping list"
 cargo run --release -- --muted    # starts with the microphone off; click the pill to open it
 cargo run --release -- --look     # prints what Dex sees in the front window
 ```
-
-Whisper may misspell "Hey Dex", and similar words can wake it. To use another phrase, set `DEX_WAKE` in `.env`.
 
 ## Memory and log
 
@@ -76,9 +79,9 @@ These checks work on names and rules, so they can miss something. A web page can
 
 Dex never types into a password field that got the focus by surprise, and never locks the Mac, logs out or force quits.
 
-**What leaves the Mac:** your request as text, the conversation, the facts Dex knows about you, the text of the front window and the text you highlighted go to the language model you set up. Password field contents are left out. For games and drawings a picture of the front window goes along, and the pill shows a camera icon. Private details in a picture can't be hidden, so Dex asks first, once for each app or site in a request. Say "without the camera" and it takes none; arrow keys still work. No picture is taken of known mail, chat, bank and password apps or sites, terminals, code editors, or a window where it finds a password field. Search words go to DeepSeek or Wikipedia. With `DEX_ASR_URL` set, the audio of sentences said to Dex goes to that service. In the 10 seconds after a reply, while Dex talks and while a question waits for an answer, that can be anyone in the room. All other audio stays on the Mac.
+**What leaves the Mac:** your request as text, the conversation, the facts Dex knows about you, the text of the front window and the text you highlighted go to the language model you set up. Password field contents are left out. For games and drawings a picture of the front window goes along, and the pill shows a camera icon. Private details in a picture can't be hidden, so Dex asks first, once for each app or site in a request. Say "without the camera" and it takes none; arrow keys still work. No picture is taken of known mail, chat, bank and password apps or sites, terminals, code editors, or a window where it finds a password field. Search words go to DeepSeek or Wikipedia. The audio of sentences said to Dex goes to the speech-to-text service. In the 10 seconds after a reply, while Dex talks and while a question waits for an answer, that can be anyone in the room. All other audio stays on the Mac.
 
-**Private details are hidden first.** The language model gets `[EMAIL_1]` instead of an email address. The same goes for phone and card numbers, API keys, and values after words like "password:" or "PIN:". The real values come back only on your Mac, in what Dex types, says and shows. A lock icon on the pill shows it, and resting the pointer on the pill gives the number. This is not perfect: unusual formats, or a value cut in two on screen, can be missed. Names and all other text are sent. Private things you say aloud are in the audio sent to `DEX_ASR_URL`.
+**Private details are hidden first.** The language model gets `[EMAIL_1]` instead of an email address. The same goes for phone and card numbers, API keys, and values after words like "password:" or "PIN:". The real values come back only on your Mac, in what Dex types, says and shows. A lock icon on the pill shows it, and resting the pointer on the pill gives the number. This is not perfect: unusual formats, or a value cut in two on screen, can be missed. Names and all other text are sent. Private things you say aloud are in the audio sent to speech to text.
 
 ## Limits
 
@@ -87,6 +90,8 @@ Dex never types into a password field that got the focus by surprise, and never 
 - In a code editor, highlighted text is only found if the editor shares it with Accessibility.
 - Dex searches its memory by words, not by meaning: "car" doesn't find "Toyota".
 - The voice speaks English only, and can say unusual names wrong.
+- Without internet Dex understands only its name and "stop".
+- While Dex works, a short word that sounds like "stop" can stop it.
 - English only. Shortcuts assume a US keyboard layout.
 
 ## Tests
@@ -107,4 +112,4 @@ Dexter's code is under the [MIT license](LICENSE). The models are downloaded sep
 
 - Voice model: [Pocket TTS](https://huggingface.co/kyutai/pocket-tts) by Kyutai, CC BY 4.0, converted to ONNX by [KevinAHM](https://huggingface.co/KevinAHM/pocket-tts-onnx)
 - Voice: Bill Boerst from [Voice-Zero](https://github.com/OwenTyme/voice-zero), LibriVox recordings, CC0
-- Speech to text: [Whisper](https://github.com/openai/whisper) by OpenAI, MIT; speech detection: [Silero VAD](https://github.com/snakers4/silero-vad), MIT; both run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Apache 2.0
+- Wake word: [Zipformer keyword model](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html) from the sherpa-onnx project, Apache 2.0; speech detection: [Silero VAD](https://github.com/snakers4/silero-vad), MIT; all run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Apache 2.0

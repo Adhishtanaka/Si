@@ -6,43 +6,29 @@ mod memory;
 mod overlay;
 mod private;
 mod search;
+mod settings;
 mod voice;
 
 use brain::{Llm, Person};
 use mac::Desktop;
 use memory::Memory;
 use overlay::{Button, Mood, View};
+use settings::{get as setting, home};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const MODELS: &str = "models";
 const ANSWER_TIME: Duration = Duration::from_secs(8);
 /// How long the user may go on after a reply without "Hey Dex".
 const FOLLOW_UP: Duration = Duration::from_secs(10);
 /// Dex waits at most this long for someone who talks over it; longer is a TV.
 const MAX_HOLD: Duration = Duration::from_secs(8);
-/// The .env file, the models, the memory and the log are where Dex is started.
-const HOME: &str = ".";
 
-/// The ways Whisper spells "Hey Dex". The first one is shown to the user.
+/// The ways speech to text spells "Hey Dex".
 pub fn default_wake() -> Vec<String> {
     ["hey dex", "hey dexter", "hey decks", "hey deck", "hey dax", "hay dex", "hey dix", "hey diggs", "hey digs", "hey dicks", "hey bex", "heydex"].map(String::from).to_vec()
-}
-
-/// The environment first, then .env.
-fn setting(name: &str) -> Option<String> {
-    let file = std::fs::read_to_string(".env").unwrap_or_default();
-    std::env::var(name).ok().or_else(|| read_env(&file, name)).filter(|v| !v.is_empty())
-}
-
-fn read_env(file: &str, name: &str) -> Option<String> {
-    file.lines().find_map(|l| {
-        let (k, v) = l.trim().split_once('=')?;
-        (k.trim() == name).then(|| v.trim().trim_matches(['"', '\'']).to_string())
-    })
 }
 
 fn llm() -> Result<Llm, String> {
@@ -70,7 +56,7 @@ fn main() {
 }
 
 fn check_access() -> Result<(), String> {
-    if mac::trusted() {
+    if mac::trusted(true) {
         return Ok(());
     }
     Err("Dex needs permission to control this Mac: System Settings > Privacy & Security > Accessibility. \
@@ -110,7 +96,7 @@ impl Person for Keyboard {
 fn typed(task: &str) -> Result<(), String> {
     check_access()?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let talk = brain::Talk { memory: &Memory::new(HOME), turns: &[], follow_up: false };
+    let talk = brain::Talk { memory: &Memory::new(home()), turns: &[], follow_up: false };
     if let Some(result) = brain::run(task, &talk, &mut mac::Mac::new(cancel.clone()), &llm()?, &Keyboard, &cancel) {
         println!("Dex: {}", result.unwrap_or_else(|problem| problem));
     }
@@ -246,6 +232,13 @@ impl Control {
         until.and_then(|t| t.checked_duration_since(Instant::now()))
     }
 
+    /// Whether something said since `began` may be meant for Dex without "Hey Dex": it talks,
+    /// asks, or has just answered.
+    fn waits_for(&self, began: Instant) -> bool {
+        let (running, answering) = self.job.lock().unwrap().as_ref().filter(|j| !j.thread.is_finished()).map_or((false, false), |j| (true, j.answering.load(Ordering::SeqCst)));
+        answering || self.question.lock().unwrap().is_some() || (!running && self.open_until.lock().unwrap().is_some_and(|t| began < t))
+    }
+
     fn close(&self) {
         *self.open_until.lock().unwrap() = None;
     }
@@ -277,14 +270,15 @@ impl Control {
                 self.answer(button == Button::Yes);
             }
             Button::Pause => self.pause(!self.paused.load(Ordering::SeqCst)),
-            Button::Memory => self.open_file(&Memory::new(HOME).file()),
+            Button::Memory => self.open_file(&Memory::new(home()).file()),
             Button::Log => {
-                let memory = Memory::new(HOME);
+                let memory = Memory::new(home());
                 if !memory.log_file().exists() {
                     memory.log("Nothing yet today.");
                 }
                 self.open_file(&memory.log_file());
             }
+            Button::Settings => settings::open(),
             Button::Quit => self.quit(),
         }
     }
@@ -310,7 +304,7 @@ fn open(text: impl Into<String>, left: Duration) -> View {
 }
 
 fn resting(paused: bool) -> View {
-    if paused { View::new(Mood::Off, "Not listening. Click to resume") } else { View::new(Mood::Ready, "Say “Hey Dex”") }
+    if paused { View::new(Mood::Off, "Not listening. Click to turn on") } else { View::new(Mood::Ready, "Say “Hey Dex”") }
 }
 
 fn stopped() -> View {
@@ -392,31 +386,10 @@ fn working(p: &brain::Progress, request: &str) -> View {
     View { tip: tip.join("\n"), camera: p.picture, lock: p.hidden > 0, ..View::new(Mood::Busy, text) }
 }
 
-/// Runs one spoken request from the sound to the reply.
-fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&Online>, llm: &Llm, mut person: Speaker, follow_up: bool) {
-    person.view(View::new(Mood::Busy, "Understanding…"));
-    // Only now is it certain that this was said to Dex.
-    let better = online.and_then(|service| {
-        voice::transcribe_online(&service.url, &service.key, audio)
-            .map_err(|e| eprintln!("Online speech to text failed, using the local text: {e}"))
-            .ok()
-            // It sometimes takes accented English for another language and writes, say, Hindi.
-            .filter(|t| t.chars().any(|c| c.is_ascii_alphanumeric()))
-    });
+/// Runs one spoken request to the reply.
+fn work(request: String, llm: &Llm, mut person: Speaker, follow_up: bool) {
     let cancel = person.cancel.clone();
-    if cancel.load(Ordering::SeqCst) {
-        return;
-    }
-    let better = better.unwrap_or_else(|| heard.to_string());
-    let request = voice::after_wake(&better, wake).unwrap_or(better);
     println!("You: {request}");
-    if request.is_empty() {
-        // Only "Hey Dex", which the local speech to text had not understood.
-        *person.control.open_until.lock().unwrap() = Some(Instant::now() + ANSWER_TIME);
-        person.view(open("Yes? I’m listening", ANSWER_TIME));
-        person.voice.say(voice::YES, &cancel);
-        return;
-    }
     if voice::is_quit(&request) {
         person.control.quit();
     }
@@ -430,7 +403,7 @@ fn work(audio: &[f32], heard: &str, wake: &[String], online: Option<&Online>, ll
         return person.view(View { lasts: Some(Duration::from_secs(3)), ..View::new(Mood::Good, "✓ New conversation") });
     }
     let (turns, turn) = person.control.conversation.lock().unwrap().begin(&request);
-    let memory = Memory::new(HOME);
+    let memory = Memory::new(home());
     let talk = brain::Talk { memory: &memory, turns: &turns, follow_up };
     person.request = request.clone();
     let done = AtomicBool::new(false);
@@ -486,20 +459,60 @@ fn same_service(a: &str, b: &str) -> bool {
     a.starts_with("http") && start(a) == start(b)
 }
 
+impl Online {
+    fn set_up(llm: &Llm) -> Option<Self> {
+        let url = setting("DEX_ASR_URL")?;
+        // The language model's key goes only to the service it belongs to.
+        let key = setting("DEX_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
+        Some(Self { key: key.unwrap_or_default(), url })
+    }
+}
+
+/// Turns speech into text on another thread, so that Dex goes on listening.
+fn write_down(audio: Vec<f32>) -> std::thread::JoinHandle<Result<String, String>> {
+    std::thread::spawn(move || {
+        let service = Online::set_up(&llm()?).ok_or("Speech to text is not set up. Open Settings in the menu bar.")?;
+        voice::transcribe_online(&service.url, &service.key, &audio).map_err(|e| {
+            eprintln!("Speech to text failed: {e}");
+            "I can't reach speech to text. Check the internet and the settings.".into()
+        })
+    })
+}
+
+fn trouble(problem: &str) -> View {
+    View { tip: problem.into(), ..View::new(Mood::Bad, format!("! {problem}")) }
+}
+
 /// The pill needs the main thread, so the listening happens on another one.
 fn start(muted: bool) -> Result<(), String> {
-    check_access()?;
     let control = Arc::new(Control::default());
     control.paused.store(muted, Ordering::SeqCst);
     let buttons = control.clone();
     std::thread::spawn(move || {
-        if let Err(e) = listen(&control) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
+        // The menu stays, so that the user can open the settings or quit.
+        let problem = match std::thread::spawn(move || listen(&control)).join() {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => e,
+            Err(_) => "Dexter had a problem. Quit it and open it again.".into(),
+        };
+        eprintln!("{problem}");
+        overlay::show(trouble(&problem));
     });
     overlay::run(move |button| buttons.press(button));
     Ok(())
+}
+
+/// Waits until macOS lets Dex control the Mac. That needs no new start.
+fn wait_for_access() {
+    if mac::trusted(true) {
+        return;
+    }
+    println!("Dex needs System Settings > Privacy & Security > Accessibility.");
+    overlay::show(trouble("Allow Dexter in System Settings › Accessibility"));
+    while !mac::trusted(false) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    overlay::show(View::new(Mood::Busy, "Loading voice…"));
 }
 
 fn open_mic(echo_free: bool, voice: &voice::Voice) -> Result<voice::Mic, String> {
@@ -514,22 +527,19 @@ fn open_mic(echo_free: bool, voice: &voice::Voice) -> Result<voice::Mic, String>
 
 fn listen(control: &Arc<Control>) -> Result<(), String> {
     println!("Loading the speech models...");
-    Memory::new(HOME).tidy_logs();
-    let whisper = Arc::new(voice::Whisper::load(MODELS)?);
-    let mut segmenter = voice::Segmenter::load(MODELS)?;
-    let voice = Arc::new(voice::Voice::load(MODELS)?);
+    Memory::new(home()).tidy_logs();
+    let models = settings::models();
+    let spotter = voice::Spotter::load(&models)?;
+    let mut segmenter = voice::Segmenter::load(&models)?;
+    let voice = Arc::new(voice::Voice::load(&models)?);
     let preparing = voice.clone();
     std::thread::spawn(move || preparing.prepare());
-    let wake: Arc<[String]> = setting("DEX_WAKE").map(|w| w.split(',').map(str::to_string).collect()).unwrap_or_else(default_wake).into();
-    if setting("DEX_BASE_URL").is_none() || setting("DEX_MODEL").is_none() {
-        println!("No language model in .env yet: only instant commands such as \"open Safari\" will work.");
+    let wake = default_wake();
+    wait_for_access();
+    if setting("DEX_BASE_URL").is_none() || setting("DEX_MODEL").is_none() || setting("DEX_ASR_URL").is_none() {
+        println!("Not set up yet: fill in the settings.");
+        settings::open();
     }
-    let llm = Arc::new(llm()?);
-    let online: Option<Arc<Online>> = setting("DEX_ASR_URL").map(|url| {
-        // The language model's key goes only to the service it belongs to.
-        let key = setting("DEX_ASR_KEY").or_else(|| same_service(&url, &llm.url).then(|| llm.key.clone()));
-        Arc::new(Online { key: key.unwrap_or_default(), url })
-    });
     // Started muted: the microphone is not opened before the user wants it.
     if control.paused.load(Ordering::SeqCst) {
         println!("Not listening.");
@@ -538,9 +548,10 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+    voice::ask_for_mic();
     let mut echo_free = true;
     let mut mic = open_mic(echo_free, &voice)?;
-    println!("Listening. Say \"{}\" and what you want. Ctrl+C quits.", wake[0]);
+    println!("Say \"Hey Dex\" and what you want.");
     overlay::show(resting(false));
 
     // After a bare "Hey Dex", the next sentence is the request.
@@ -550,7 +561,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
     // Since when Dex waits in the middle of its reply because someone speaks.
     let mut held_since: Option<Instant> = None;
     // The text of what was said before a pause, made while waiting for more. With the length of the sound.
-    let mut early: Option<(usize, std::thread::JoinHandle<String>)> = None;
+    let mut early: Option<(usize, std::thread::JoinHandle<Result<String, String>>)> = None;
     let mut opened = Instant::now();
     let mut any_sound = false;
 
@@ -604,8 +615,11 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             overlay::hearing();
         }
         if let Some(audio) = segmenter.paused().filter(|a| early.as_ref().is_none_or(|(length, _)| *length != a.len())) {
-            let whisper = whisper.clone();
-            early = Some((audio.len(), std::thread::spawn(move || whisper.transcribe(&audio))));
+            // Only what may be meant for Dex leaves the Mac.
+            let wanted = control.waits_for(voice::began(&audio, at)) || awake_until.is_some() || !held.is_empty();
+            if wanted || spotter.hear(&audio).wake {
+                early = Some((audio.len(), write_down(audio)));
+            }
         }
         // Someone speaks over the reply: wait first, then find out what it was.
         let answering = control.job.lock().unwrap().as_ref().is_some_and(|j| !j.thread.is_finished() && j.answering.load(Ordering::SeqCst));
@@ -623,12 +637,34 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             }
         }
         for mut audio in sentences {
-            let ready = early.take().filter(|(length, _)| *length == audio.len()).and_then(|(_, text)| text.join().ok());
-            let mut text = ready.unwrap_or_else(|| whisper.transcribe(&audio));
+            let ready = early.take().filter(|(length, _)| *length == audio.len()).map(|(_, text)| text);
             let began = voice::began(&audio, at);
             let running = control.job.lock().unwrap().as_ref().is_some_and(|j| !j.thread.is_finished());
-            let echo = voice.judge(&text, began);
-            let said_stop = echo == voice::Heard::StopOverEcho || voice::is_stop(voice::after_wake(&text, &wake).as_deref().unwrap_or(&text));
+            let spotted = spotter.hear(&audio);
+            // Known at once and without internet.
+            let mut said_stop = running && spotted.stop && voice::is_short(&audio) && !voice.says_stop();
+            let mut text = String::new();
+            let mut echo = voice::Heard::User;
+            if !said_stop {
+                if !(spotted.wake || control.waits_for(began) || awake_until.is_some() || time_is_up || !held.is_empty()) {
+                    control.settle();
+                    continue; // not for Dex: it stays on the Mac
+                }
+                if spotted.wake && !running {
+                    overlay::show(View::new(Mood::Busy, "Understanding…"));
+                }
+                let written = ready.unwrap_or_else(|| write_down(audio.clone())).join();
+                text = match written.unwrap_or_else(|_| Err("Speech to text had a problem.".into())) {
+                    Ok(text) => text,
+                    Err(problem) => {
+                        held.clear();
+                        overlay::show(View { lasts: Some(Duration::from_secs(6)), ..trouble(&problem) });
+                        continue;
+                    }
+                };
+                echo = voice.judge(&text, began);
+                said_stop = echo == voice::Heard::StopOverEcho || voice::is_stop(voice::after_wake(&text, &wake).as_deref().unwrap_or(&text));
+            }
             if said_stop {
                 held.clear();
                 awake_until = None;
@@ -643,18 +679,21 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
                 continue;
             }
             if echo == voice::Heard::Echo {
+                if spotted.wake && !running {
+                    overlay::show(resting(false));
+                }
                 control.settle();
                 continue;
             }
             if !held.is_empty() {
                 audio.splice(0..0, held.drain(..));
-                text = whisper.transcribe(&audio);
+                text = write_down(audio.clone()).join().ok().and_then(Result::ok).unwrap_or(text);
             }
-            if !text.chars().any(char::is_alphanumeric) {
+            if !spotted.wake && !text.chars().any(char::is_alphanumeric) {
                 control.settle();
                 continue; // a noise
             }
-            let command = voice::after_wake(&text, &wake);
+            let command = if spotted.wake { Some(voice::after_name(&text, &wake)) } else { voice::after_wake(&text, &wake) };
             let request = command.as_deref().unwrap_or(&text);
             let something = request.chars().any(char::is_alphanumeric);
 
@@ -724,10 +763,19 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
                 voice: voice.clone(), control: control.clone(), cancel: cancel.clone(), request: String::new(),
                 answering: answering.clone(), note: Mutex::default(),
             };
-            let (heard, wake, online, llm) = (request.to_string(), wake.clone(), online.clone(), llm.clone());
+            // Read anew, so that changed settings count at once.
+            let request = request.to_string();
+            let llm = match llm() {
+                Ok(llm) => llm,
+                Err(problem) => {
+                    overlay::show(View { lasts: Some(Duration::from_secs(6)), ..trouble(&problem) });
+                    continue;
+                }
+            };
+            overlay::show(View::new(Mood::Busy, "Thinking…"));
             // Locked first: the task may already ask or stop while it starts.
             let mut job = control.job.lock().unwrap();
-            let thread = std::thread::spawn(move || work(&audio, &heard, &wake, online.as_deref(), &llm, person, follow_up));
+            let thread = std::thread::spawn(move || work(request, &llm, person, follow_up));
             *job = Some(Job { answering, cancel, thread });
         }
         if !segmenter.hearing_speech() {
@@ -804,13 +852,5 @@ mod tests {
         for other in ["http://api.deepseek.com/x", "https://api.deepseek.com.evil.example/x", "https://other/x"] {
             assert!(!same_service(other, "https://api.deepseek.com"), "{other}");
         }
-    }
-
-    #[test]
-    fn env_file() {
-        let file = "# DEX_MODEL=no\nDEX_MODEL = \"a=b\"\nDEX_API_KEY=\n";
-        assert_eq!(read_env(file, "DEX_MODEL").as_deref(), Some("a=b"));
-        assert_eq!(read_env(file, "DEX_API_KEY").as_deref(), Some(""));
-        assert_eq!(read_env(file, "DEX_WAKE"), None);
     }
 }

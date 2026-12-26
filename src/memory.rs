@@ -206,7 +206,7 @@ impl Memory {
 }
 
 /// Readable only by the user.
-fn private_file(path: &Path, replace: bool) -> std::io::Result<std::fs::File> {
+pub fn private_file(path: &Path, replace: bool) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().create(true).write(true).append(!replace).truncate(replace).mode(0o600).open(path)
 }
 

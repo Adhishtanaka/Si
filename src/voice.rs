@@ -1,4 +1,4 @@
-//! Ears and mouth: microphone -> VAD -> Whisper, and Pocket TTS -> speaker.
+//! Ears and mouth: microphone -> VAD -> wake word -> speech to text, and Pocket TTS -> speaker.
 
 use block2::RcBlock;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -76,6 +76,20 @@ pub fn after_wake(text: &str, wake: &[String]) -> Option<String> {
             after_wake(rest, wake).filter(String::is_empty).unwrap_or_else(|| rest.to_string())
         })
     })
+}
+
+/// What follows "Hey Dex" when the wake word was heard for certain, however it is spelled.
+pub fn after_name(text: &str, wake: &[String]) -> String {
+    let heard = words(text);
+    let starts = std::iter::once(0).chain(heard.iter().map(|(_, end)| *end));
+    if let Some(rest) = starts.filter_map(|at| after_wake(&text[at..], wake)).next() {
+        return rest;
+    }
+    match &heard[..] {
+        [(hey, _), (_, end), ..] if ["hey", "hay", "hi", "hei", "a", "eh", "he"].contains(&hey.as_str()) => text[*end..].trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end().into(),
+        [_] => String::new(), // the name in one word
+        _ => text.into(),
+    }
 }
 
 /// "Stop", "no, stop it please": yes. "Stop the music": no, that is a task.
@@ -159,37 +173,65 @@ pub fn names_another(text: &str) -> bool {
 
 // ---- Speech to text ------------------------------------------------------
 
-pub struct Whisper(OfflineRecognizer);
+/// Hears only "Hey Dex" and "stop", on this Mac. Everything else needs the online service.
+pub struct Spotter(KeywordSpotter);
 
-impl Whisper {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spotted {
+    pub wake: bool,
+    pub stop: bool,
+}
+
+/// The words in the pieces the model knows, how much they are preferred, and how sure it must be.
+const KEYWORDS: &str = "▁HE Y ▁DE X :1.5 #0.1 @WAKE
+▁HE Y ▁DE CK S :1.5 #0.1 @WAKE
+▁HE Y ▁DE X TER :1.5 #0.1 @WAKE
+▁HA Y ▁DE X :1.5 #0.1 @WAKE
+▁HE Y ▁DA X :1.5 #0.1 @WAKE
+▁ST O P :1.5 #0.1 @STOP
+▁NEVER ▁MIN D :1.5 #0.1 @STOP
+▁CAN CE L :1.5 #0.1 @STOP
+";
+
+impl Spotter {
     pub fn load(models: &str) -> Result<Self, String> {
-        let dir = format!("{models}/sherpa-onnx-whisper-base.en");
-        let mut config = OfflineRecognizerConfig::default();
-        config.model_config.whisper = OfflineWhisperModelConfig {
-            encoder: Some(format!("{dir}/base.en-encoder.int8.onnx")),
-            decoder: Some(format!("{dir}/base.en-decoder.int8.onnx")),
-            language: Some("en".into()),
-            task: Some("transcribe".into()),
-            ..Default::default()
+        let file = |name: &str| Some(format!("{models}/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/{name}"));
+        let mut config = KeywordSpotterConfig { max_active_paths: 8, keywords_buf: Some(KEYWORDS.into()), ..Default::default() };
+        config.model_config.transducer = OnlineTransducerModelConfig {
+            encoder: file("encoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
+            decoder: file("decoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
+            joiner: file("joiner-epoch-12-avg-2-chunk-16-left-64.onnx"),
         };
-        config.model_config.tokens = Some(format!("{dir}/base.en-tokens.txt"));
-        config.model_config.num_threads = 4;
-        OfflineRecognizer::create(&config)
-            .map(Self)
-            .ok_or_else(|| "Could not load Whisper. Run ./setup.sh first.".into())
+        config.model_config.tokens = file("tokens.txt");
+        KeywordSpotter::create(&config).map(Self).ok_or_else(|| "Could not load the wake word model. Run ./setup.sh first.".into())
     }
 
-    pub fn transcribe(&self, samples: &[f32]) -> String {
+    pub fn hear(&self, audio: &[f32]) -> Spotted {
         let stream = self.0.create_stream();
-        // The default cuts off fast speech.
-        stream.set_option("max_tokens_per_second", "15");
-        stream.accept_waveform(RATE, samples);
-        self.0.decode(&stream);
-        stream.get_result().map(|r| without_loops(&without_noises(&r.text))).unwrap_or_default()
+        // The model needs some silence around the words.
+        for part in [&[0.0; RATE as usize / 2][..], audio, &[0.0; RATE as usize]] {
+            stream.accept_waveform(RATE, part);
+        }
+        let mut spotted = Spotted::default();
+        while self.0.is_ready(&stream) {
+            self.0.decode(&stream);
+            let word = self.0.get_result(&stream).map(|r| r.keyword).unwrap_or_default();
+            if !word.is_empty() {
+                spotted.wake |= word == "WAKE";
+                spotted.stop |= word == "STOP";
+                self.0.reset(&stream);
+            }
+        }
+        spotted
     }
 }
 
-/// Whisper writes noises as "[buzzer]" or "(music)". They are no answer to a question.
+/// So short that "stop" is all that was said.
+pub fn is_short(audio: &[f32]) -> bool {
+    audio.len() < LEAD_IN + seconds(1.4)
+}
+
+/// Speech to text writes noises as "[buzzer]" or "(music)". They are no answer to a question.
 fn without_noises(text: &str) -> String {
     let mut depth = 0;
     let spoken = text.chars().filter(|c| match c {
@@ -200,21 +242,26 @@ fn without_noises(text: &str) -> String {
     spoken.collect::<String>().trim().to_string()
 }
 
-/// On unclear sound Whisper can repeat a few words until it runs out of space.
-fn without_loops(text: &str) -> String {
-    let all = plain(text);
-    for n in 1..=4 {
-        let repeats = all.len() >= 4 * n && all.chunks(n).all(|c| all[..n].starts_with(c));
-        if repeats {
-            return all[..n].join(" ");
-        }
-    }
-    text.into()
+/// None until the user has answered macOS.
+pub fn mic_allowed() -> Option<bool> {
+    let answer = unsafe { AVAudioApplication::sharedInstance().recordPermission() };
+    (answer != AVAudioApplicationRecordPermission::Undetermined).then_some(answer == AVAudioApplicationRecordPermission::Granted)
 }
 
-/// Speech to text by DeepSeek's service, which hears far better than the small
-/// local model. Gets only what was said to Dex.
+/// Lets macOS ask for the microphone and waits for the answer.
+pub fn ask_for_mic() {
+    if mic_allowed().is_none() {
+        let (tx, answer) = channel();
+        unsafe { AVAudioApplication::requestRecordPermissionWithCompletionHandler(&RcBlock::new(move |_| { let _ = tx.send(()); })) };
+        let _ = answer.recv_timeout(Duration::from_secs(120));
+    }
+}
+
+/// Speech to text by an online service. Gets only what may have been said to Dex.
 pub fn transcribe_online(url: &str, key: &str, samples: &[f32]) -> Result<String, String> {
+    if samples.is_empty() {
+        return Ok(String::new());
+    }
     const BOUNDARY: &str = "c-voice-agent-audio-boundary";
     let mut body = format!(
         "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
@@ -225,7 +272,7 @@ pub fn transcribe_online(url: &str, key: &str, samples: &[f32]) -> Result<String
     let mut response = crate::brain::HTTP
         .post(url)
         .config()
-        .timeout_global(Some(Duration::from_secs(12)))
+        .timeout_global(Some(Duration::from_secs(8)))
         .build()
         .header("Authorization", format!("Bearer {key}"))
         .header("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}"))
@@ -238,7 +285,9 @@ pub fn transcribe_online(url: &str, key: &str, samples: &[f32]) -> Result<String
     }
     serde_json::from_str::<serde_json::Value>(&answer)
         .ok()
-        .and_then(|v| Some(v["text"].as_str()?.trim().to_string()))
+        .and_then(|v| Some(without_noises(v["text"].as_str()?)))
+        // It sometimes takes accented English or a noise for another language and writes, say, Hindi.
+        .map(|t| if t.chars().any(|c| c.is_ascii_alphanumeric()) { t } else { String::new() })
         .ok_or_else(|| "unreadable answer".into())
 }
 
@@ -648,6 +697,11 @@ impl Voice {
         self.echo.lock().unwrap().as_ref().map_or(Heard::User, |e| e.judge(text, began))
     }
 
+    /// Dex says "stop" itself now, so hearing it means nothing.
+    pub fn says_stop(&self) -> bool {
+        self.speaking.load(Ordering::SeqCst) && self.echo.lock().unwrap().as_ref().is_some_and(|e| e.words.iter().any(|w| ["stop", "stopped", "cancel", "never"].contains(&w.as_str())))
+    }
+
     pub fn last_reply_asks(&self) -> bool {
         self.echo.lock().unwrap().as_ref().is_some_and(|e| e.asks)
     }
@@ -948,6 +1002,16 @@ mod tests {
     }
 
     #[test]
+    fn after_a_certain_wake_word() {
+        for (text, rest) in [
+            ("Hey Dex, open Mail.", "open Mail."), ("Hey Dags, open Mail.", "open Mail."), ("Good morning. Hey Dex, open Mail.", "open Mail."),
+            ("Hey Dags.", ""), ("Heydags", ""), ("Open Mail please", "Open Mail please"), ("", ""),
+        ] {
+            assert_eq!(after_name(text, &crate::default_wake()), rest, "{text}");
+        }
+    }
+
+    #[test]
     fn stop_and_yes() {
         for t in ["Stop.", "No, stop it please", "Never mind.", "Cancel that"] {
             assert!(is_stop(t), "{t}");
@@ -967,9 +1031,6 @@ mod tests {
     fn noises_are_not_words() {
         assert_eq!(without_noises(" [buzzer]"), "");
         assert_eq!(without_noises("(music) Yes. [door]"), "Yes.");
-        assert_eq!(without_loops("and what and what and what and what and"), "and what");
-        assert_eq!(without_loops("No, no, no, open Safari"), "No, no, no, open Safari");
-        assert_eq!(without_loops(""), "");
     }
 
     #[test]
@@ -1035,7 +1096,7 @@ mod tests {
     #[ignore]
     fn speech_check() {
         let dir = std::env::var("DEX_WAVS").expect("set DEX_WAVS");
-        let whisper = Whisper::load("models").unwrap();
+        let spotter = Spotter::load("models").unwrap();
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
         files.sort();
         let (mut woke, mut wakes, mut false_wakes, mut others) = (0, 0, 0, 0);
@@ -1047,8 +1108,8 @@ mod tests {
             parts.extend(segmenter.feed(&[0.0; 16_000]));
             parts.extend(segmenter.finish());
             let start = Instant::now();
-            let texts: Vec<String> = parts.iter().map(|p| whisper.transcribe(p)).collect();
-            let heard = texts.iter().any(|t| wake(t).is_some());
+            let texts: Vec<Spotted> = parts.iter().map(|p| spotter.hear(p)).collect();
+            let heard = texts.iter().any(|t| t.wake);
             let name = file.file_stem().unwrap().to_str().unwrap();
             if name.starts_with("wake") {
                 wakes += 1;
@@ -1112,7 +1173,7 @@ mod tests {
     fn voice_check() {
         let voice = Voice::load("models").unwrap();
         assert!(PREPARED.iter().all(|t| speakable(t) == *t));
-        let whisper = Whisper::load("models").unwrap();
+        let get = |n| std::env::var(n).unwrap_or_else(|_| panic!("set {n}"));
         let lines = [
             "Hey, I'm Dex. I use your Mac for you.", YES, "I opened Safari and found three flights to London.", "Should I click Send, in Mail?", "Done.",
             "Dexter is free and open source. Say hey Dex.", "The iPhone 17e costs $699.", "I opened gsmarena.com for you.", "Should I click Macintosh, in System Settings? Say yes or no.",
@@ -1128,7 +1189,7 @@ mod tests {
             let mut sound = vec![0.0; RATE as usize / 2];
             sound.extend(LinearResampler::create(rate, RATE).unwrap().resample(&samples, true));
             sound.extend([0.0; RATE as usize / 2]);
-            let heard = whisper.transcribe(&sound);
+            let heard = transcribe_online(&get("DEX_ASR_URL"), &get("DEX_API_KEY"), &sound).unwrap();
             println!("{made:4}ms for {seconds:.1}s: {text} -> {heard}");
             assert!(seconds > 0.2 && seconds < 1.5 + text.len() as f32 / 8.0 && samples.iter().any(|s| s.abs() > 0.05));
         }
