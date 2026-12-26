@@ -43,7 +43,9 @@ pub fn home() -> &'static Path {
 /// counts for nothing, so the app clears its own entry, and macOS asks again.
 pub fn forget_old_access() {
     if BUNDLE.is_some() {
-        let _ = std::process::Command::new("/usr/bin/tccutil").args(["reset", "Accessibility", "io.github.adhishtanaka.dexter"]).output();
+        for what in ["Accessibility", "ScreenCapture"] {
+            let _ = std::process::Command::new("/usr/bin/tccutil").args(["reset", what, "io.github.adhishtanaka.dexter"]).output();
+        }
     }
 }
 

@@ -148,7 +148,7 @@ pub fn is_go_on(text: &str, over_reply: bool) -> bool {
 
 /// Ends where no request ends, as "open the": the user only paused.
 pub fn is_unfinished(text: &str) -> bool {
-    const MORE: [&str; 10] = ["the", "an", "and", "my", "or", "to", "of", "then", "your", "with"];
+    const MORE: [&str; 12] = ["uh", "um", "the", "an", "and", "my", "or", "to", "of", "then", "your", "with"];
     plain(text).last().is_some_and(|w| MORE.contains(&w.as_str()))
 }
 
@@ -1049,7 +1049,7 @@ mod tests {
         assert!( is_pause("Stop listening.") && is_pause("go to sleep") && !is_stop("Stop listening."));
         assert!(!is_pause("stop listening to music") && !is_pause("stop"));
         assert!(is_bye("Goodbye.") && is_bye("Thank you!") && !is_bye("thank Ann") && is_quit("quit") && !is_quit("quit Safari"));
-        assert!(is_unfinished("Open the.") && is_unfinished("search for cats and"));
+        assert!(is_unfinished("Open the.") && is_unfinished("Can you check the uh...") && is_unfinished("search for cats and"));
         for t in ["open the pod bay", "Press A.", "turn it on", ""] {
             assert!(!is_unfinished(t), "{t}");
         }

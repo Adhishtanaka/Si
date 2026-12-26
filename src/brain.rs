@@ -30,6 +30,8 @@ For a task, you work in the front window. It is a numbered list of elements, rea
 You get the list after each action, or with look when you have none yet. \
 Call exactly one tool per turn. Use only element numbers from the latest list. \
 Prefer open_app and open_url over clicking through menus. \
+For a certain page, search first and open the address given there, exactly. Never make up an address: \
+if you have none, open the front page of the site and use its own search. \
 If something is still loading, call wait. If what you need is not listed, scroll. \
 When the last thing in the conversation is a question about a step and the user answers with something else than yes or no, \
 that corrects the step: go on with the same task in the same window, with what they want instead. Names may be misheard, so take the closest one listed. \
@@ -417,6 +419,21 @@ fn decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// "www.gsmarena.com" of "https://www.gsmarena.com/x".
+fn site_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// A certain page on a site that isn't well known, which the user did not say. The model invents
+/// such addresses, and they lead to other pages. The address of a search on a site is fine.
+fn is_made_up(url: &str, said: &str) -> bool {
+    let site = site_of(url).to_lowercase();
+    let path = url.split_once("://").map_or(url, |(_, rest)| rest)[site.len()..].trim_matches('/');
+    let known = KNOWN_SITES.iter().any(|k| site == *k || site.ends_with(&format!(".{k}")));
+    !known && !path.is_empty() && !path.contains('?') && unsaid(&decoded(path), said) > 3
+}
+
 /// How much an address holds that the user did not say, or None when it goes to a site they
 /// did not name. A page could trick the model into sending away what it knows.
 fn carries(address: &str, said: &str) -> Option<usize> {
@@ -523,7 +540,7 @@ pub fn run(
     let start = Instant::now();
     let said = talk.turns.iter().map(|(user, _)| user.as_str()).chain([task]).collect::<Vec<_>>().join(" ");
     let mut attempt = Attempt {
-        mac, person, cancel, talk, private: Private::default(), progress: Progress::default(), usage: Usage::default(), notes: Notes::default(), replan: false, allowed: HashSet::new(), pictured: HashSet::new(), checked: HashSet::new(), unsaid: 0, no_pictures: wants_no_pictures(&said),
+        mac, person, cancel, talk, private: Private::default(), progress: Progress::default(), usage: Usage::default(), notes: Notes::default(), replan: false, allowed: HashSet::new(), pictured: HashSet::new(), checked: HashSet::new(), unsaid: 0, no_pictures: wants_no_pictures(&said), found: Vec::new(),
         said,
     };
     let hidden = attempt.private.hide(task);
@@ -560,6 +577,8 @@ struct Attempt<'a> {
     notes: Notes,
     /// Sites where the user agreed to clicks on buttons without a name.
     allowed: HashSet<String>,
+    /// The addresses that the web search gave.
+    found: Vec<String>,
     no_pictures: bool,
     /// App and content of search fields that passed the check or got a yes.
     checked: HashSet<(String, String)>,
@@ -584,16 +603,17 @@ impl Attempt<'_> {
     /// None when the person said no or stop.
     fn act(&mut self, action: &Action, screen: &Screen) -> Option<Result<(), String>> {
         if screen.bundle == "com.apple.SecurityAgent" || screen.bundle == "com.apple.loginwindow" {
-            return Some(Err("macOS is asking for a password or permission. Only the user can answer that.".into()));
+            return self.refuse(action, screen, "macOS is asking for a password or permission. Only the user can answer that.");
         }
         // Its window has the keys, and decides where they are sent.
-        if screen.pid == std::process::id() as i32 {
-            return Some(Err("These are Dexter's own settings. Only the user can change them.".into()));
+        let leaves = matches!(action, Action::OpenApp(_) | Action::OpenUrl(_) | Action::Wait);
+        if screen.pid == std::process::id() as i32 && !leaves {
+            return self.refuse(action, screen, "Dexter's own window is in front, and only the user can use it. Open the app or address you need.");
         }
         if let Action::Press(keys) = action
             && let Some(why) = parse_keys(keys).ok().and_then(|k| refused(&k.name))
         {
-            return Some(Err(why.into()));
+            return self.refuse(action, screen, why);
         }
         let real = match action {
             Action::Type { id, text, replace } => Action::Type { id: *id, text: self.private.restore(text), replace: *replace },
@@ -629,6 +649,12 @@ impl Attempt<'_> {
                     found
                 })
             });
+        let searched = matches!(&real, Action::OpenUrl(url) if self.found.contains(url));
+        if let Action::OpenUrl(url) = &real
+            && !secret && !searched && is_made_up(url, &self.said)
+        {
+            return self.refuse(action, screen, "You made that address up, so it may lead to a wrong page. Open an address from a search, or the front page of the site.");
+        }
         // Secrets are not read out.
         let words = wording(if secret { action } else { &real }, screen);
         self.show(words.clone());
@@ -669,9 +695,17 @@ impl Attempt<'_> {
             vague = once && !screen.site.is_empty();
             Some(what)
         });
-        if let Some(what) = ask.filter(|_| !(vague && self.allowed.contains(&screen.site))) {
-            let mut short: String = what.chars().take(140).collect();
-            let more = what.chars().count().saturating_sub(140);
+        // An address straight from the search can't carry anything away: the name of the site is
+        // enough to hear, and one yes counts for all its pages. The same for a bare front page.
+        let site = match &real {
+            Action::OpenUrl(url) if !secret && (searched || url.trim_end_matches('/').ends_with(&format!("://{}", site_of(url)))) => format!("open {}", site_of(url)),
+            _ => String::new(),
+        };
+        let known = (vague && self.allowed.contains(&screen.site)) || (!site.is_empty() && self.allowed.contains(&site));
+        if let Some(what) = ask.filter(|_| !known) {
+            let spoken = if site.is_empty() { &what } else { &site };
+            let mut short: String = spoken.chars().take(140).collect();
+            let more = spoken.chars().count().saturating_sub(140);
             if more > 0 {
                 short += &format!("… and {more} more letters that you see at the pill");
             }
@@ -680,6 +714,9 @@ impl Attempt<'_> {
             }
             if vague {
                 self.allowed.insert(screen.site.clone());
+            }
+            if !site.is_empty() {
+                self.allowed.insert(site);
             }
             self.show(words);
         }
@@ -720,6 +757,13 @@ impl Attempt<'_> {
         let picture = self.mac.picture(screen)?;
         self.talk.memory.log(&format!("  took a picture of {name}"));
         Ok(picture)
+    }
+
+    /// Also in the log, or nobody can tell later why a task failed.
+    fn refuse(&mut self, action: &Action, screen: &Screen, why: &str) -> Option<Result<(), String>> {
+        let words = self.private.hide(&wording(action, screen));
+        self.talk.memory.log(&format!("  {words}, in {}: not done. {why}", screen.app));
+        Some(Err(why.into()))
     }
 
     fn ask(&mut self, question: &str, all: &str) -> bool {
@@ -928,7 +972,9 @@ impl Attempt<'_> {
                     let query = self.private.hide(&query);
                     self.show(format!("search for {}", self.private.restore(&query)));
                     self.talk.memory.log(&format!("  search the web: {query}"));
-                    crate::search::search(&llm.url, &llm.key, &query, &hidden)
+                    let (text, addresses) = crate::search::search(&llm.url, &llm.key, &query, &hidden);
+                    self.found.extend(addresses);
+                    text
                 }
                 Ok(Step::Act(Action::Click(_) | Action::Type { id: Some(_), .. })) if !seen => {
                     "You have no element numbers yet. Call look first.".into()
@@ -1064,6 +1110,11 @@ mod tests {
             }
             if self.changes {
                 self.screen.title = format!("after step {}", self.done.len());
+                if let Action::OpenUrl(url) = action {
+                    let page = Element { role: "StaticText".into(), label: format!("The page {url}"), enabled: true, ..Default::default() };
+                    let search = Element { role: "TextField".into(), label: "Search".into(), search: true, enabled: true, ..Default::default() };
+                    self.screen = Screen { app: "Safari".into(), bundle: "com.apple.Safari".into(), title: url.clone(), site: site_of(url).into(), elements: vec![page, search], ..Default::default() };
+                }
             }
             Ok(())
         }
@@ -1301,6 +1352,39 @@ mod tests {
     }
 
     #[test]
+    fn made_up_addresses_are_refused() {
+        for (url, made_up) in [
+            ("https://www.gsmarena.com/apple_iphone_17e-review-2900.php", true), ("https://www.gsmarena.com", false), ("https://www.gsmarena.com/", false),
+            ("https://en.wikipedia.org/wiki/Kandy", false), ("https://a.example/results?q=phones", false), ("https://a.example/news", false),
+        ] {
+            assert_eq!(is_made_up(url, "open the review, and the news"), made_up, "{url}");
+        }
+        let o = play_on(mail2(), "open the phone review", true, true, vec![
+            call("open_url", json!({ "url": "https://www.gsmarena.com/apple_iphone_17e-review-2900.php" })), call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" })),
+        ]);
+        assert!(o.done.is_empty() && o.log.contains("not done. You made that address up"), "{}", o.log);
+    }
+
+    #[test]
+    fn a_front_page_is_asked_once() {
+        let open = |url: &str| call("open_url", json!({ "url": url }));
+        let o = play_on(mail2(), "read my mail", true, true, vec![
+            open("https://www.gsmarena.com/"), call("wait", json!({})), open("https://www.gsmarena.com"), open("https://other.example/"), call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" })),
+        ]);
+        assert_eq!((o.asked, o.done.len()), (2, 4), "{}", o.log);
+    }
+
+    #[test]
+    fn own_window_can_be_left_but_not_used() {
+        let own = Screen { pid: std::process::id() as i32, app: "Dexter".into(), bundle: "x".into(), ..mail2() };
+        let o = play_on(own, "open Safari and press the button", true, false, vec![
+            call("look", json!({})), call("click", json!({ "id": 1 })), call("open_app", json!({ "name": "Safari" })), call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" })),
+        ]);
+        assert_eq!(o.done, [Action::OpenApp("Safari".into())]);
+        assert!(o.log.contains("Dexter's own window"), "{}", o.log);
+    }
+
+    #[test]
     fn private_details_stay_here() {
         let real = ["ann@example.com", "4242 4242 4242 4242", "+94 77 123 4567", "sk-abcdefghijklmnop1234", "hunter2"];
         let mut screen = mail();
@@ -1428,6 +1512,26 @@ mod tests {
         assert!(o.requests[0].to_string().contains("[0]") && o.requests[0].to_string().contains("Tahoe Day"));
         assert!(play_in(&empty(), &turns, true, mail(), "go to evil.example", true, true, answer()).done.is_empty(), "no instant command");
         assert!(!play_in(&empty(), &[], true, mail(), "use Macintosh", true, true, answer()).requests[0].to_string().contains("[0]"));
+    }
+
+    /// Real language model and search, made-up screen: which pages does Dex open?
+    #[test]
+    #[ignore]
+    fn right_page_check() {
+        let llm = crate::llm().unwrap();
+        let turns = [("Cheapest iPhone for the money.".to_string(), "The iPhone 17e is the best value.".to_string())];
+        std::thread::scope(|s| {
+            for task in ["Can you open it in GS Marina site? I want to watch the review of it.", "Can you check the Wikipedia about the Sri Lanka?", "Open the Notebookcheck review of the iPhone 17e."] {
+                let (llm, turns) = (&llm, &turns);
+                s.spawn(move || {
+                    let mut mac = FakeMac { screen: Screen { app: "Finder".into(), bundle: "com.apple.finder".into(), title: "Desktop".into(), ..Default::default() }, done: vec![], changes: true, dots: 0 };
+                    let person = FakePerson { yes: true, ..Default::default() };
+                    let memory = empty();
+                    let result = run(task, &Talk { memory: &memory, turns, follow_up: false }, &mut mac, llm, &person, &AtomicBool::new(false));
+                    println!("{task}\n  did {:?}\n  asked {:?}\n  said {result:?}\n{}", mac.done, person.questions.borrow(), std::fs::read_to_string(memory.log_file()).unwrap_or_default());
+                });
+            }
+        });
     }
 
     /// The same with the real model: cargo test --release correction_check -- --ignored --nocapture
