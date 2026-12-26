@@ -294,10 +294,20 @@ pub fn transcribe_online(url: &str, key: &str, samples: &[f32]) -> Result<String
     }
     serde_json::from_str::<serde_json::Value>(&answer)
         .ok()
-        .and_then(|v| Some(without_noises(v["text"].as_str()?)))
+        .and_then(|v| Some(english_name(&without_noises(v["text"].as_str()?))))
         // It sometimes takes accented English or a noise for another language and writes, say, Hindi.
         .map(|t| if t.chars().any(|c| c.is_ascii_alphanumeric()) { t } else { String::new() })
         .ok_or_else(|| "unreadable answer".into())
+}
+
+/// The service has no language setting, and may write the short "Hey Si" in Chinese.
+fn english_name(text: &str) -> String {
+    let Some(rest) = text.trim_start().strip_prefix(['嘿', '嗨', '黑', '喂']) else { return text.into() };
+    let rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+    match rest.strip_prefix(['西', '希', '思', '斯', '吸', '嘻']) {
+        Some(more) => format!("Hey Si{more}"),
+        None => format!("Hey {rest}"),
+    }
 }
 
 /// A 16-bit mono WAV file.
@@ -1030,6 +1040,13 @@ mod tests {
         }
         for t in ["Yeah, no", "don't do it", "yes I saw that film", "yes but the other one", "yes, wait", "yes, you can't", "it", ""] {
             assert!(!is_yes(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn the_name_in_chinese() {
+        for (text, rest) in [("嘿，C.", Some("")), ("嘿，西。", Some("")), ("嘿 C, open Safari.", Some("open Safari.")), ("Hey, 也是。", None), ("嘿，你好", None)] {
+            assert_eq!(after_name(&english_name(text), &crate::default_wake()).as_deref(), rest, "{text}");
         }
     }
 
