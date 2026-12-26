@@ -32,8 +32,8 @@ func mark(_ c: CGContext, _ color: NSColor, width: CGFloat) {
 
 func icon(_ c: CGContext) {
     let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185)
-    NSGradient(starting: NSColor(srgbRed: 1, green: 0.55, blue: 0.33, alpha: 1), ending: NSColor(srgbRed: 0.93, green: 0.24, blue: 0.27, alpha: 1))!.draw(in: tile, angle: -60)
-    mark(c, NSColor(srgbRed: 1, green: 0.96, blue: 0.93, alpha: 1), width: 610)
+    NSGradient(starting: NSColor(srgbRed: 0.15, green: 0.14, blue: 0.14, alpha: 1), ending: NSColor(srgbRed: 0.04, green: 0.035, blue: 0.035, alpha: 1))!.draw(in: tile, angle: -60)
+    mark(c, NSColor(srgbRed: 1, green: 0.42, blue: 0.24, alpha: 1), width: 610)
 }
 
 let folder = CommandLine.arguments[1]
