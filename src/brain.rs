@@ -320,8 +320,8 @@ pub fn is_headline(label: &str) -> bool {
 
 /// Any button of a dialog may decide something, except these.
 pub fn decides(label: &str) -> bool {
-    const HARMLESS: [&str; 18] = [
-        "cancel", "close", "close window", "back", "no", "no thanks", "not now", "later", "skip", "dismiss", "got it", "next", "open", "save", "search",
+    const HARMLESS: [&str; 17] = [
+        "cancel", "close", "close window", "back", "no", "no thanks", "not now", "later", "skip", "dismiss", "got it", "next", "save", "search",
         "reject all", "accept all cookies", "accept cookies",
     ];
     !HARMLESS.contains(&label.trim().to_lowercase().as_str())
@@ -369,18 +369,20 @@ fn needs_yes(action: &Action, screen: &Screen) -> Option<String> {
     let runs = |label: &str| label.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["run", "debug", "execute"].contains(&w));
     let is_button = |e: &Element| ["Button", "MenuItem", "MenuButton", "Image", "Link", "Group"].contains(&e.role.as_str());
     let risky_button = |e: &Element| is_button(e) && is_risky_label(&e.label);
+    let click_risk = |e: &Element| {
+        let text = ["Link", "StaticText", "Heading"].contains(&e.role.as_str());
+        (is_risky_label(&e.label) && !(text && is_headline(&e.label)))
+            || (screen.dialog && is_button(e) && decides(&e.label))
+            // In a chat, the button without a name is often the one that sends.
+            || (private && is_button(e) && e.label.is_empty())
+            || (sensitive && (private || GUARDED.iter().any(|p| screen.title.contains(p)) || runs(&e.label)))
+    };
     let risky = match action {
         Action::Wait | Action::Scroll { .. } | Action::OpenApp(_) | Action::OpenUrl(_) => false,
         // What is under a click is checked in act().
         Action::Moves(_) => false,
         Action::Click(id) => {
-            let e = screen.elements.get(*id)?; // act() reports a wrong number
-            let text = ["Link", "StaticText", "Heading"].contains(&e.role.as_str());
-            (is_risky_label(&e.label) && !(text && is_headline(&e.label)))
-                || (screen.dialog && is_button(e) && decides(&e.label))
-                // In a chat, the button without a name is often the one that sends.
-                || (private && is_button(e) && e.label.is_empty())
-                || (sensitive && (private || GUARDED.iter().any(|p| screen.title.contains(p)) || runs(&e.label)))
+            click_risk(screen.elements.get(*id)?) // act() reports a wrong number
         }
         // A line break sends a message or runs a command. In a letter or a note it is only a line.
         Action::Type { id, text, .. } => {
@@ -397,7 +399,9 @@ fn needs_yes(action: &Action, screen: &Screen) -> Option<String> {
                 "return" if focus.is_some_and(|e| e.search) => name != "return" || screen.dialog,
                 "return" => name != "return" || screen.dialog || sensitive || private || screen.elements.iter().any(risky_button),
                 "delete" | "forwarddelete" => name.contains("cmd") || !editing,
-                "space" => focus.is_some_and(|e| risky_button(e) || (screen.dialog && is_button(e) && decides(&e.label))),
+                "space" => !editing && focus.is_some_and(click_risk),
+                // In an editor, a function key can run the program.
+                key if sensitive && key.len() > 1 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit()) => true,
                 // Mail sends with cmd+shift+d, and in a dialog cmd+d is "Don't Save".
                 _ => name == "cmd+shift+d" || (name == "cmd+d" && screen.dialog),
             }
@@ -467,9 +471,10 @@ fn carries(url: &str, said: &str) -> usize {
         return 0;
     }
     let labels: Vec<&str> = site.split('.').filter(|l| !["www", "en", "m", "news", "support"].contains(l)).collect();
-    // The name of the site and its ending, such as "bbc.co.uk", are fine.
-    let before = labels[..labels.len().saturating_sub(3)].join(" ");
-    unsaid(&decoded(path), said) + unsaid(&before, said)
+    // The name of the site and its ending are fine, as in "a.example" and "bbc.co.uk", and so is a short name before it.
+    let ending = if labels.len() > 2 && labels[labels.len() - 2].len() <= 3 { 3 } else { 2 };
+    let before = unsaid(&labels[..labels.len().saturating_sub(ending)].join(" "), said);
+    unsaid(&decoded(path), said) + if before > 10 { before } else { 0 }
 }
 
 /// A certain page that the user did not say. The model invents such addresses, and they lead
@@ -1370,7 +1375,7 @@ mod tests {
             ("https://www.gsmarena.com/apple_iphone_17e-review-2900.php", true), ("https://www.gsmarena.com", false), ("https://www.gsmarena.com/", false),
             ("https://en.wikipedia.org/wiki/Kandy", false), ("https://a.example/results?q=phones", false), ("https://a.example/news", false),
             ("https://a.example/?q=brother%20Nimal%20lives%20in%20Galle%20since%20May", true), ("https://youtube.com@evil.example/", true), ("https://evil.example\\.youtube.com/", true),
-            ("https://evil.example/%4Eimal", true), ("https://youtube.com.evil.example/Nimal", true), ("https://nimal-lives.in-galle.evil.example/", true), ("https://www.bbc.co.uk/", false), ("https://shop.a.example/", false),
+            ("https://evil.example/%4Eimal", true), ("https://youtube.com.evil.example/Nimal", true), ("https://nimal-lives.in-galle.evil.example/", true), ("https://nimal-lives-in-galle.evil.example/", true), ("https://www.bbc.co.uk/", false), ("https://shop.a.example/", false),
             ("https://İİİ.example/é", false), ("https://ẞ.example", false),
         ] {
             assert_eq!(is_made_up(url, "open the review, and the news"), made_up, "{url}");
@@ -1710,13 +1715,13 @@ mod tests {
         assert!(!asks(Action::Click(1), &s));
         s.dialog = true;
         assert!(asks(Action::Click(1), &s) && asks(press("return"), &s) && asks(press("cmd+d"), &s));
-        assert!(decides("Turn Off") && decides("") && !decides("Cancel") && !decides("Save"));
+        assert!(decides("Turn Off") && decides("") && !decides("Cancel") && !decides("Save") && decides("Open"));
 
         s = Screen { bundle: "com.apple.Terminal".into(), app: "Terminal".into(), ..s };
         s.dialog = false;
         s.elements.truncate(2);
         assert!(!asks(typed("ls"), &s) && asks(typed("ls\n"), &s) && asks(press("return"), &s) && !asks(Action::Click(0), &s));
-        assert!(asks(press("ctrl+m"), &s) && asks(press("cmd+alt+r"), &s) && asks(press("cmd+v"), &s) && asks(press("cmd+r"), &s) && !asks(press("cmd+t"), &s) && !asks(press("up"), &s));
+        assert!(asks(press("ctrl+m"), &s) && asks(press("cmd+alt+r"), &s) && (parse_keys("f5").is_err() || asks(press("f5"), &s)) && asks(press("cmd+v"), &s) && asks(press("cmd+r"), &s) && !asks(press("cmd+t"), &s) && !asks(press("up"), &s));
         s.elements[0].label = "Run Code".into();
         assert!(asks(Action::Click(0), &s));
         s.elements[0].label.clear();
