@@ -21,6 +21,7 @@ cp app/Dexter.icns LICENSE README.md "$app/Contents/Resources/"
 for part in "$kws" "$tts" silero_vad.onnx bill_boerst.wav; do
   cp -cR "models/$part" "$app/Contents/Resources/models/" # -c: takes no extra disk space
 done
-codesign --force --sign "${DEX_SIGN:--}" "$app"
+# Hardened: no other program can put its code into Dexter and use its permissions.
+codesign --force --options runtime --entitlements app/Dexter.entitlements --sign "${DEX_SIGN:--}" "$app"
 codesign --verify --strict "$app"
 echo "Ready: $app. Drag it to Applications."

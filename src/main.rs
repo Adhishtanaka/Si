@@ -110,13 +110,19 @@ fn typed(task: &str) -> Result<(), String> {
 struct Control {
     job: Mutex<Option<Job>>,
     /// Set while a question waits for its answer. Its text has no private details.
-    question: Mutex<Option<(String, Sender<bool>)>>,
+    question: Mutex<Option<Question>>,
     /// Set to end the spoken question once it is answered.
     answered: AtomicBool,
     paused: AtomicBool,
     conversation: Mutex<Conversation>,
     /// Until then no "Hey Dex" is needed.
     open_until: Mutex<Option<Instant>>,
+}
+
+struct Question {
+    text: String,
+    answer: Sender<bool>,
+    asked: Instant,
 }
 
 /// What was said lately. Only words, so that it stays small.
@@ -221,9 +227,19 @@ impl Control {
 
     /// Answers the open question. False when there is none.
     fn answer(&self, yes: bool) -> bool {
-        let Some((_, question)) = self.question.lock().unwrap().take() else { return false };
+        self.answer_to(None, yes)
+    }
+
+    /// Answers only the question asked at that time.
+    fn answer_to(&self, asked: Option<Instant>, yes: bool) -> bool {
+        let Some(question) = self.question.lock().unwrap().take_if(|q| asked.is_none_or(|a| a == q.asked)) else { return false };
         self.answered.store(true, Ordering::SeqCst);
-        question.send(yes).is_ok()
+        question.answer.send(yes).is_ok()
+    }
+
+    /// When the open question was asked.
+    fn asked_at(&self) -> Option<Instant> {
+        self.question.lock().unwrap().as_ref().map(|q| q.asked)
     }
 
     /// The time left to go on without "Hey Dex".
@@ -250,6 +266,14 @@ impl Control {
             Some(left) => overlay::show(open(OPEN, left)),
             None => overlay::not_for_me(),
         }
+    }
+
+    /// The same after "Understanding…", when it only sounded like "Hey Dex".
+    fn settle_after(&self, woken: bool) {
+        if woken && !self.job.lock().unwrap().as_ref().is_some_and(|j| !j.thread.is_finished()) {
+            overlay::show(resting(false));
+        }
+        self.settle();
     }
 
     fn open_file(&self, path: &std::path::Path) {
@@ -335,7 +359,7 @@ impl Person for Speaker {
     fn confirm(&self, question: &str, all: &str, hidden: &str) -> bool {
         let (tx, answer) = channel();
         self.control.answered.store(false, Ordering::SeqCst);
-        *self.control.question.lock().unwrap() = Some((format!("Should I {hidden}?"), tx));
+        *self.control.question.lock().unwrap() = Some(Question { text: format!("Should I {hidden}?"), answer: tx, asked: Instant::now() });
         self.view(View { tip: all.into(), ..View::new(Mood::Ask, question.trim_end_matches(" Say yes or no.")) });
         // A stop just before this found no question to answer.
         if !self.cancel.load(Ordering::SeqCst) {
@@ -641,6 +665,8 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
             let began = voice::began(&audio, at);
             let running = control.job.lock().unwrap().as_ref().is_some_and(|j| !j.thread.is_finished());
             let spotted = spotter.hear(&audio);
+            // Writing it down takes a moment, and the next question may be open by then.
+            let before = control.asked_at().filter(|asked| began >= *asked);
             // Known at once and without internet.
             let mut said_stop = running && spotted.stop && voice::is_short(&audio) && !voice.says_stop();
             let mut text = String::new();
@@ -679,25 +705,26 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
                 continue;
             }
             if echo == voice::Heard::Echo {
-                if spotted.wake && !running {
-                    overlay::show(resting(false));
-                }
-                control.settle();
+                control.settle_after(spotted.wake);
                 continue;
             }
             if !held.is_empty() {
                 audio.splice(0..0, held.drain(..));
                 text = write_down(audio.clone()).join().ok().and_then(Result::ok).unwrap_or(text);
             }
-            if !spotted.wake && !text.chars().any(char::is_alphanumeric) {
-                control.settle();
+            if !text.chars().any(char::is_alphanumeric) {
+                control.settle_after(spotted.wake);
                 continue; // a noise
             }
-            let command = if spotted.wake { Some(voice::after_name(&text, &wake)) } else { voice::after_wake(&text, &wake) };
+            let command = if spotted.wake { voice::after_name(&text, &wake) } else { voice::after_wake(&text, &wake) };
             let request = command.as_deref().unwrap_or(&text);
             let something = request.chars().any(char::is_alphanumeric);
 
-            let asked = control.question.lock().unwrap().as_ref().map(|(text, _)| text.clone());
+            if command.is_none() && control.asked_at().is_some_and(|now| Some(now) != before) {
+                control.settle();
+                continue; // said before this question
+            }
+            let asked = control.question.lock().unwrap().as_ref().filter(|q| Some(q.asked) == before).map(|q| q.text.clone());
             let mut corrects = false;
             if let Some(question) = asked {
                 match reply(request) {
@@ -711,7 +738,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
                     }
                     answer => {
                         println!("You: {text}");
-                        control.answer(answer == Reply::Yes);
+                        control.answer_to(before, answer == Reply::Yes);
                         continue;
                     }
                 }
@@ -722,7 +749,7 @@ fn listen(control: &Arc<Control>) -> Result<(), String> {
                 // "Uh-huh" is an answer only when Dex asked something.
                 let go_on = voice::is_go_on(request, answering) && !voice::is_bye(request) && !voice.last_reply_asks();
                 if !(open || answering) || go_on {
-                    control.settle();
+                    control.settle_after(spotted.wake);
                     continue; // not for Dex, and not printed either
                 }
             }
@@ -808,6 +835,22 @@ mod tests {
         assert_eq!(before.last().unwrap().1, "(stopped by the user)");
         talk.answer(old, "late");
         assert_eq!(talk.turns.last().unwrap().1, "new");
+    }
+
+    #[test]
+    fn an_answer_belongs_to_its_question() {
+        let control = Control::default();
+        let ask = || {
+            let (answer, given) = channel();
+            *control.question.lock().unwrap() = Some(Question { text: "Should I click Send?".into(), answer, asked: Instant::now() });
+            given
+        };
+        let _first = ask();
+        let before = control.asked_at();
+        std::thread::sleep(Duration::from_millis(2));
+        let second = ask();
+        assert!(!control.answer_to(before, true) && second.try_recv().is_err(), "a late yes");
+        assert!(control.answer_to(control.asked_at(), true) && second.try_recv() == Ok(true));
     }
 
     #[test]

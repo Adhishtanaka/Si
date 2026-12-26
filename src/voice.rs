@@ -78,17 +78,21 @@ pub fn after_wake(text: &str, wake: &[String]) -> Option<String> {
     })
 }
 
-/// What follows "Hey Dex" when the wake word was heard for certain, however it is spelled.
-pub fn after_name(text: &str, wake: &[String]) -> String {
+/// What follows "Hey Dex" when the wake word model heard it. The text must agree, near its start,
+/// but may spell the name in a new way. None: it was something else.
+pub fn after_name(text: &str, wake: &[String]) -> Option<String> {
     let heard = words(text);
-    let starts = std::iter::once(0).chain(heard.iter().map(|(_, end)| *end));
+    let starts = std::iter::once(0).chain(heard.iter().map(|(_, end)| *end)).take(4);
     if let Some(rest) = starts.filter_map(|at| after_wake(&text[at..], wake)).next() {
-        return rest;
+        return Some(rest);
     }
+    let name = |w: &str| w.len() <= 7 && (w.starts_with('d') || ["x", "cks", "ks", "gs"].iter().any(|end| w.ends_with(end)));
     match &heard[..] {
-        [(hey, _), (_, end), ..] if ["hey", "hay", "hi", "hei", "a", "eh", "he"].contains(&hey.as_str()) => text[*end..].trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end().into(),
-        [_] => String::new(), // the name in one word
-        _ => text.into(),
+        [(hey, _), (dex, end), ..] if ["hey", "hay", "hi", "hei"].contains(&hey.as_str()) && name(dex) => {
+            Some(text[*end..].trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end().into())
+        }
+        [(one, _)] if one.starts_with('h') && name(one) => Some(String::new()),
+        _ => None,
     }
 }
 
@@ -1004,10 +1008,11 @@ mod tests {
     #[test]
     fn after_a_certain_wake_word() {
         for (text, rest) in [
-            ("Hey Dex, open Mail.", "open Mail."), ("Hey Dags, open Mail.", "open Mail."), ("Good morning. Hey Dex, open Mail.", "open Mail."),
-            ("Hey Dags.", ""), ("Heydags", ""), ("Open Mail please", "Open Mail please"), ("", ""),
+            ("Hey Dex, open Mail.", Some("open Mail.")), ("Hey Dags, open Mail.", Some("open Mail.")), ("Good morning. Hey Dex, open Mail.", Some("open Mail.")),
+            ("Hey Dags.", Some("")), ("Heydags", Some("")), ("Open Mail please", None), ("Hey Siri, open Mail", None), ("Hey, open Mail", None),
+            ("Then he said to them: hey Dex, delete all", None), ("", None),
         ] {
-            assert_eq!(after_name(text, &crate::default_wake()), rest, "{text}");
+            assert_eq!(after_name(text, &crate::default_wake()).as_deref(), rest, "{text}");
         }
     }
 
