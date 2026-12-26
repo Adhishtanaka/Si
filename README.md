@@ -112,4 +112,5 @@ SI_WAVS=/path/to/wavs cargo test --release speech_check -- --ignored --nocapture
 Si's code is under the [MIT license](LICENSE). The models are downloaded separately and keep their own licenses:
 
 - Voice: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) v0.19, Nicole, Apache 2.0
+- Logo font: [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), SIL Open Font License 1.1
 - Wake word: [Zipformer keyword model](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html) from the sherpa-onnx project, Apache 2.0; speech detection: [Silero VAD](https://github.com/snakers4/silero-vad), MIT; all run with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), Apache 2.0

@@ -492,7 +492,7 @@ impl Pill {
         let icon = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../app/menubar.png")));
         if let (Some(button), Some(icon)) = (status.button(mtm), icon) {
             icon.setTemplate(true); // black or white, as the menu bar needs it
-            icon.setSize(NSSize::new(13.0, 11.0));
+            icon.setSize(NSSize::new(14.0, 11.0));
             icon.setAccessibilityDescription(Some(ns_string!("Si")));
             button.setImage(Some(&icon));
         }
