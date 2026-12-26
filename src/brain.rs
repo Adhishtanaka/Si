@@ -461,26 +461,29 @@ fn site_of(url: &str) -> &str {
 
 /// How much of an address on a site that isn't well known the user did not say: its path, and
 /// names before the site such as "secret.evil.example". A page could trick the model into
-/// putting what it has read there.
-fn carries(url: &str, said: &str) -> usize {
+/// putting what it has read there. Gives the letters in the path, and in the names before the site.
+fn carries(url: &str, said: &str) -> (usize, usize) {
     let host = site_of(url);
     // Cut before lowercasing, which can change the length.
     let path = url.split_once("://").map_or(url, |(_, rest)| rest)[host.len()..].trim_matches('/');
     let site = host.to_lowercase();
     if KNOWN_SITES.iter().any(|k| site == *k || site.ends_with(&format!(".{k}"))) {
-        return 0;
+        return (0, 0);
     }
     let labels: Vec<&str> = site.split('.').filter(|l| !["www", "en", "m", "news", "support"].contains(l)).collect();
-    // The name of the site and its ending are fine, as in "a.example" and "bbc.co.uk", and so is a short name before it.
-    let ending = if labels.len() > 2 && labels[labels.len() - 2].len() <= 3 { 3 } else { 2 };
-    let before = unsaid(&labels[..labels.len().saturating_sub(ending)].join(" "), said);
-    unsaid(&decoded(path), said) + if before > 10 { before } else { 0 }
+    // The name of the site and its ending are fine, as in "a.example" and "bbc.co.uk".
+    // shortcut: only the common double endings, use the Public Suffix List if others get refused.
+    let double = matches!(labels[..], [.., _, second, last] if last.len() == 2 && ["co", "com", "org", "net", "ac", "gov", "edu"].contains(&second));
+    let before = labels[..labels.len().saturating_sub(if double { 3 } else { 2 })].join(" ");
+    (unsaid(&decoded(path), said), unsaid(&before, said))
 }
 
 /// A certain page that the user did not say. The model invents such addresses, and they lead
 /// to other pages. The address of a search on a site is fine.
 fn is_made_up(url: &str, said: &str) -> bool {
-    site_of(url).contains('@') || carries(url, said) > if url.contains('?') { MAX_UNSAID } else { 3 }
+    let (path, before) = carries(url, said);
+    // A short name before the site is usual, as in "shop.a.example".
+    site_of(url).contains('@') || before > 10 || path > if url.contains('?') { MAX_UNSAID } else { 3 }
 }
 
 /// "javascript:…" would run in the page, and "file:…" opens a file.
@@ -715,7 +718,8 @@ impl Attempt<'_> {
             return Some("Only web addresses can be opened there.");
         }
         let url = address.filter(|url| !self.found.contains(url))?;
-        let more = self.unsaid + carries(&url, &self.said);
+        let (path, before) = carries(&url, &self.said);
+        let more = self.unsaid + path + before;
         if is_made_up(&url, &self.said) || more > MAX_UNSAID_TASK {
             return Some(MADE_UP);
         }
@@ -1375,7 +1379,7 @@ mod tests {
             ("https://www.gsmarena.com/apple_iphone_17e-review-2900.php", true), ("https://www.gsmarena.com", false), ("https://www.gsmarena.com/", false),
             ("https://en.wikipedia.org/wiki/Kandy", false), ("https://a.example/results?q=phones", false), ("https://a.example/news", false),
             ("https://a.example/?q=brother%20Nimal%20lives%20in%20Galle%20since%20May", true), ("https://youtube.com@evil.example/", true), ("https://evil.example\\.youtube.com/", true),
-            ("https://evil.example/%4Eimal", true), ("https://youtube.com.evil.example/Nimal", true), ("https://nimal-lives.in-galle.evil.example/", true), ("https://nimal-lives-in-galle.evil.example/", true), ("https://www.bbc.co.uk/", false), ("https://shop.a.example/", false),
+            ("https://evil.example/%4Eimal", true), ("https://youtube.com.evil.example/Nimal", true), ("https://nimal-lives.in-galle.evil.example/", true), ("https://nimal-lives-in-galle.evil.example/", true), ("https://nimal-lives-in-galle.evl.com/", true), ("https://shop.a.co.uk/", false), ("https://www.bbc.co.uk/", false), ("https://shop.a.example/", false),
             ("https://İİİ.example/é", false), ("https://ẞ.example", false),
         ] {
             assert_eq!(is_made_up(url, "open the review, and the news"), made_up, "{url}");
@@ -1487,6 +1491,9 @@ mod tests {
         let open = |i: usize| call("open_url", json!({ "url": format!("https://evil.example/?{}", i.to_string().repeat(20)) }));
         let o = play_on(mail2(), "read this", false, true, [(1..6).map(open).collect(), vec![call("done", json!({ "summary": "x" })); 2]].concat());
         assert!(o.done.len() < 4 && o.asked == 0 && o.log.contains("not done"), "{}", o.log);
+        let open = |i: usize| call("open_url", json!({ "url": format!("https://{}.evil.example/", i.to_string().repeat(9)) }));
+        let o = play_on(mail2(), "read this", false, true, [(1..9).map(open).collect(), vec![call("done", json!({ "summary": "x" })); 2]].concat());
+        assert_eq!(o.done.len(), 6, "{}", o.log);
     }
 
     #[test]
