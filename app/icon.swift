@@ -1,4 +1,4 @@
-// Draws the app icon and the menu bar icon: a D with a pointer in it, and voice bars that lead into it.
+// Draws the app icon and the menu bar icon: the word "Dex".
 // usage: swift icon.swift <folder.iconset> <menubar.png>
 import AppKit
 
@@ -11,31 +11,29 @@ func picture(_ px: Int, _ draw: (CGContext) -> Void) -> Data {
     return rep.representation(using: .png, properties: [:])!
 }
 
-func mark(_ c: CGContext, _ color: NSColor) {
-    let (x, top, bottom, r): (CGFloat, CGFloat, CGFloat, CGFloat) = (412, 770, 254, 258)
-    c.beginTransparencyLayer(auxiliaryInfo: nil)
-    c.setFillColor(color.cgColor)
-    c.move(to: CGPoint(x: x + 60, y: bottom))
-    c.addArc(center: CGPoint(x: x + 150, y: 512), radius: r, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
-    c.addArc(tangent1End: CGPoint(x: x, y: top), tangent2End: CGPoint(x: x, y: bottom), radius: 60)
-    c.addArc(tangent1End: CGPoint(x: x, y: bottom), tangent2End: CGPoint(x: x + 60, y: bottom), radius: 60)
-    c.closePath(); c.fillPath()
-    for (left, height) in [(196.0, 150.0), (300.0, 320.0)] {
-        c.addPath(CGPath(roundedRect: CGRect(x: left, y: 512 - height / 2, width: 68, height: height), cornerWidth: 34, cornerHeight: 34, transform: nil))
-    }
-    c.fillPath()
-    c.setBlendMode(.clear)
-    c.addLines(between: [(516, 652), (516, 372), (592, 440), (724, 446)].map { CGPoint(x: $0.0, y: $0.1) })
-    c.closePath()
-    c.setLineWidth(40); c.setLineJoin(.round)
-    c.drawPath(using: .fillStroke)
-    c.endTransparencyLayer()
+/// The word "Dex" in letters of its own, `width` wide and in the middle.
+func mark(_ c: CGContext, _ color: NSColor, width: CGFloat) {
+    let line: CGFloat = 80
+    c.saveGState()
+    let scale = width / (932 + line)
+    c.translateBy(x: 512, y: 512); c.scaleBy(x: scale, y: scale); c.translateBy(x: -466, y: -180)
+    c.setStrokeColor(color.cgColor); c.setLineWidth(line); c.setLineCap(.round); c.setLineJoin(.round)
+    c.move(to: CGPoint(x: 0, y: 0)); c.addLine(to: CGPoint(x: 60, y: 0)) // D
+    c.addArc(center: CGPoint(x: 60, y: 180), radius: 180, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
+    c.addLine(to: CGPoint(x: 0, y: 360)); c.closePath()
+    let e = CGPoint(x: 492, y: 134) // e
+    c.move(to: CGPoint(x: e.x - 134, y: e.y)); c.addLine(to: CGPoint(x: e.x + 134, y: e.y))
+    c.addArc(center: e, radius: 134, startAngle: 0, endAngle: 1.76 * .pi, clockwise: false)
+    c.move(to: CGPoint(x: 746, y: 0)); c.addLine(to: CGPoint(x: 932, y: 268)) // x
+    c.move(to: CGPoint(x: 746, y: 268)); c.addLine(to: CGPoint(x: 932, y: 0))
+    c.strokePath()
+    c.restoreGState()
 }
 
 func icon(_ c: CGContext) {
     let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185)
     NSGradient(starting: NSColor(srgbRed: 1, green: 0.55, blue: 0.33, alpha: 1), ending: NSColor(srgbRed: 0.93, green: 0.24, blue: 0.27, alpha: 1))!.draw(in: tile, angle: -60)
-    mark(c, NSColor(srgbRed: 1, green: 0.96, blue: 0.93, alpha: 1))
+    mark(c, NSColor(srgbRed: 1, green: 0.96, blue: 0.93, alpha: 1), width: 610)
 }
 
 let folder = CommandLine.arguments[1]
@@ -43,8 +41,6 @@ for size in [16, 32, 128, 256, 512] {
     try! picture(size, icon).write(to: URL(fileURLWithPath: "\(folder)/icon_\(size)x\(size).png"))
     try! picture(size * 2, icon).write(to: URL(fileURLWithPath: "\(folder)/icon_\(size)x\(size)@2x.png"))
 }
-let menuBar = picture(54) { c in
-    c.translateBy(x: 512, y: 512); c.scaleBy(x: 1.5, y: 1.5); c.translateBy(x: -508, y: -512)
-    mark(c, .black)
-}
-try! menuBar.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+let whole = NSBitmapImageRep(data: picture(96) { c in mark(c, .black, width: 1000) })!.cgImage!
+let menuBar = NSBitmapImageRep(cgImage: whole.cropping(to: CGRect(x: 0, y: 26, width: 96, height: 44))!)
+try! menuBar.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
