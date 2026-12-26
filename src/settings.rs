@@ -39,6 +39,14 @@ pub fn home() -> &'static Path {
     &HOME
 }
 
+/// macOS ties a permission to one build. After an update the old entry still looks turned on but
+/// counts for nothing, so the app clears its own entry, and macOS asks again.
+pub fn forget_old_access() {
+    if BUNDLE.is_some() {
+        let _ = std::process::Command::new("/usr/bin/tccutil").args(["reset", "Accessibility", "io.github.adhishtanaka.dexter"]).output();
+    }
+}
+
 pub fn models() -> String {
     BUNDLE.as_ref().map_or("models".into(), |b| b.join("Resources/models").display().to_string())
 }

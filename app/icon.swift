@@ -1,19 +1,50 @@
-// Draws the app icon: five voice bars on a dark tile. usage: swift icon.swift <folder.iconset>
+// Draws the app icon and the menu bar icon: a D with a pointer in it, and voice bars that lead into it.
+// usage: swift icon.swift <folder.iconset> <menubar.png>
 import AppKit
-let folder = CommandLine.arguments[1]
-func draw(_ px: Int) -> Data {
+
+func picture(_ px: Int, _ draw: (CGContext) -> Void) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    let s = CGFloat(px) / 1024
-    let tile = NSBezierPath(roundedRect: NSRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s), xRadius: 185 * s, yRadius: 185 * s)
-    NSGradient(starting: NSColor(srgbRed: 0.16, green: 0.15, blue: 0.17, alpha: 1), ending: NSColor(srgbRed: 0.07, green: 0.06, blue: 0.08, alpha: 1))!.draw(in: tile, angle: -90)
-    NSColor(srgbRed: 1, green: 0.42, blue: 0.24, alpha: 1).setFill()
-    for (i, h) in [170, 330, 480, 270, 140].enumerated() {
-        NSBezierPath(roundedRect: NSRect(x: CGFloat(262 + i * 110) * s, y: CGFloat(512 - h / 2) * s, width: 60 * s, height: CGFloat(h) * s), xRadius: 30 * s, yRadius: 30 * s).fill()
-    }
+    let c = NSGraphicsContext.current!.cgContext
+    c.scaleBy(x: CGFloat(px) / 1024, y: CGFloat(px) / 1024)
+    draw(c)
     return rep.representation(using: .png, properties: [:])!
 }
-for size in [16, 32, 128, 256, 512] {
-    try! draw(size).write(to: URL(fileURLWithPath: "\(folder)/icon_\(size)x\(size).png"))
-    try! draw(size * 2).write(to: URL(fileURLWithPath: "\(folder)/icon_\(size)x\(size)@2x.png"))
+
+func mark(_ c: CGContext, _ color: NSColor) {
+    let (x, top, bottom, r): (CGFloat, CGFloat, CGFloat, CGFloat) = (412, 770, 254, 258)
+    c.beginTransparencyLayer(auxiliaryInfo: nil)
+    c.setFillColor(color.cgColor)
+    c.move(to: CGPoint(x: x + 60, y: bottom))
+    c.addArc(center: CGPoint(x: x + 150, y: 512), radius: r, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
+    c.addArc(tangent1End: CGPoint(x: x, y: top), tangent2End: CGPoint(x: x, y: bottom), radius: 60)
+    c.addArc(tangent1End: CGPoint(x: x, y: bottom), tangent2End: CGPoint(x: x + 60, y: bottom), radius: 60)
+    c.closePath(); c.fillPath()
+    for (left, height) in [(196.0, 150.0), (300.0, 320.0)] {
+        c.addPath(CGPath(roundedRect: CGRect(x: left, y: 512 - height / 2, width: 68, height: height), cornerWidth: 34, cornerHeight: 34, transform: nil))
+    }
+    c.fillPath()
+    c.setBlendMode(.clear)
+    c.addLines(between: [(516, 652), (516, 372), (592, 440), (724, 446)].map { CGPoint(x: $0.0, y: $0.1) })
+    c.closePath()
+    c.setLineWidth(40); c.setLineJoin(.round)
+    c.drawPath(using: .fillStroke)
+    c.endTransparencyLayer()
 }
+
+func icon(_ c: CGContext) {
+    let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185)
+    NSGradient(starting: NSColor(srgbRed: 1, green: 0.55, blue: 0.33, alpha: 1), ending: NSColor(srgbRed: 0.93, green: 0.24, blue: 0.27, alpha: 1))!.draw(in: tile, angle: -60)
+    mark(c, NSColor(srgbRed: 1, green: 0.96, blue: 0.93, alpha: 1))
+}
+
+let folder = CommandLine.arguments[1]
+for size in [16, 32, 128, 256, 512] {
+    try! picture(size, icon).write(to: URL(fileURLWithPath: "\(folder)/icon_\(size)x\(size).png"))
+    try! picture(size * 2, icon).write(to: URL(fileURLWithPath: "\(folder)/icon_\(size)x\(size)@2x.png"))
+}
+let menuBar = picture(54) { c in
+    c.translateBy(x: 512, y: 512); c.scaleBy(x: 1.5, y: 1.5); c.translateBy(x: -508, y: -512)
+    mark(c, .black)
+}
+try! menuBar.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))

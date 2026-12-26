@@ -4,7 +4,7 @@ use crate::voice::{HEARD, SPOKEN};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::*;
@@ -489,6 +489,13 @@ impl Pill {
         item("Quit Dexter", sel!(quit:), "q");
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         status.setMenu(Some(&menu));
+        let icon = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../app/menubar.png")));
+        if let (Some(button), Some(icon)) = (status.button(mtm), icon) {
+            icon.setTemplate(true); // black or white, as the menu bar needs it
+            icon.setSize(NSSize::new(18.0, 18.0));
+            icon.setAccessibilityDescription(Some(ns_string!("Dexter")));
+            button.setImage(Some(&icon));
+        }
         unsafe {
             content.setMenu(Some(&menu));
             label.setMenu(Some(&menu));
@@ -536,8 +543,8 @@ impl Pill {
         let on = self.resting.mood == Mood::Ready;
         self.listens.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         if let Some(button) = self.status.button(MainThreadMarker::from(&*self.panel)) {
-            let (symbol, name) = if on { ("waveform", "Dexter is listening") } else { ("waveform.slash", "Dexter is not listening") };
-            set_icon(&button, symbol, name);
+            button.setAppearsDisabled(!on);
+            button.setToolTip(Some(if on { ns_string!("Dexter is listening") } else { ns_string!("Dexter is not listening") }));
         }
         self.layout();
         self.panel.orderFrontRegardless();

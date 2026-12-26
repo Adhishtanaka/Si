@@ -13,7 +13,7 @@ A small model listens for "Hey Dex" on the Mac. What you say to Dex then goes to
 
 Drag `dist/Dexter.app` to Applications and open it. Dexter has no window of its own, only an icon in the menu bar and the pill at the bottom of the screen.
 
-1. **Permissions:** allow **Accessibility** and **Microphone** when macOS asks. Games also need **Screen Recording**. After a new build macOS asks again, unless you sign the app with your own certificate (see `make-app.sh`).
+1. **Permissions:** allow **Accessibility** and **Microphone** when macOS asks. Games also need **Screen Recording**. After a new build macOS asks again, and Screen Recording may need to be removed and added by hand, unless you sign the app with your own certificate (see `make-app.sh`).
 2. **Settings** opens by itself the first time: paste your API key and press Save. The defaults are for DeepSeek. Any OpenAI-compatible service works if its model supports tool calling.
 
 The menu bar icon turns listening on and off, opens the settings, the memory and the log, and quits Dexter. The app keeps its files in `~/Library/Application Support/Dexter`. The API keys are there in `.env`, not encrypted, and only your user account can read the file.

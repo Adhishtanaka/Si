@@ -528,9 +528,11 @@ fn start(muted: bool) -> Result<(), String> {
 
 /// Waits until macOS lets Dex control the Mac. That needs no new start.
 fn wait_for_access() {
-    if mac::trusted(true) {
+    if mac::trusted(false) {
         return;
     }
+    settings::forget_old_access();
+    mac::trusted(true); // macOS shows its question
     println!("Dex needs System Settings > Privacy & Security > Accessibility.");
     overlay::show(trouble("Allow Dexter in System Settings › Accessibility"));
     while !mac::trusted(false) {
