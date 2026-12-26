@@ -425,6 +425,14 @@ fn site_of(url: &str) -> &str {
     rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
 
+/// Only a site, with nothing after it that could carry something away.
+fn is_front_page(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(_, rest)| {
+        let host = rest.strip_suffix('/').unwrap_or(rest);
+        !host.is_empty() && !host.contains(['/', '?', '#', '\\', '@'])
+    })
+}
+
 /// A certain page on a site that isn't well known, which the user did not say. The model invents
 /// such addresses, and they lead to other pages. The address of a search on a site is fine.
 fn is_made_up(url: &str, said: &str) -> bool {
@@ -698,7 +706,7 @@ impl Attempt<'_> {
         // An address straight from the search can't carry anything away: the name of the site is
         // enough to hear, and one yes counts for all its pages. The same for a bare front page.
         let site = match &real {
-            Action::OpenUrl(url) if !secret && (searched || url.trim_end_matches('/').ends_with(&format!("://{}", site_of(url)))) => format!("open {}", site_of(url)),
+            Action::OpenUrl(url) if !secret && (searched || is_front_page(url)) => format!("open {}", site_of(url)),
             _ => String::new(),
         };
         let known = (vague && self.allowed.contains(&screen.site)) || (!site.is_empty() && self.allowed.contains(&site));
@@ -1363,6 +1371,23 @@ mod tests {
             call("open_url", json!({ "url": "https://www.gsmarena.com/apple_iphone_17e-review-2900.php" })), call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" })),
         ]);
         assert!(o.done.is_empty() && o.log.contains("not done. You made that address up"), "{}", o.log);
+    }
+
+    #[test]
+    fn only_a_bare_site_is_a_front_page() {
+        for (url, front) in [
+            ("https://a.example", true), ("https://a.example/", true), ("https://a.example/?d=data://a.example", false), ("https://a.example/x://a.example", false),
+            ("https://a.example#x", false), ("https://a.example\\x", false), ("https://data@a.example/", false), ("https://", false),
+        ] {
+            assert_eq!(is_front_page(url), front, "{url}");
+        }
+        // A yes for the site doesn't count for an address with more in it, and all of that is read out.
+        let open = |url: &str| call("open_url", json!({ "url": url }));
+        let o = play_on(mail2(), "read my mail", true, true, vec![
+            open("https://a.example/"), open("https://a.example/?d=code://a.example"), call("done", json!({ "summary": "x" })), call("done", json!({ "summary": "x" })),
+        ]);
+        assert_eq!(o.asked, 2, "{}", o.log);
+        assert!(o.questions[1].contains("?d=code"), "{:?}", o.questions);
     }
 
     #[test]
